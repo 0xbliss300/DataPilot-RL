@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+/course/
+*.egg-info/
+build/
+dist/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+artifacts/
+*.log

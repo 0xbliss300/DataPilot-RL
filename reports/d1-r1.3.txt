@@ -1,0 +1,23 @@
+test_cents (test_compare.CompareTests.test_cents) ... ok
+test_empty (test_compare.CompareTests.test_empty) ... ok
+test_incomplete_results (test_compare.CompareTests.test_incomplete_results) ... ok
+test_null (test_compare.CompareTests.test_null) ... ok
+test_order (test_compare.CompareTests.test_order) ... ok
+test_ratio_by_key (test_compare.CompareTests.test_ratio_by_key) ... ok
+test_same_length_different_counts (test_compare.CompareTests.test_same_length_different_counts) ... ok
+test_row_limit (test_executor.ExecutorTests.test_row_limit) ... ok
+test_success_is_not_correctness (test_executor.ExecutorTests.test_success_is_not_correctness) ... ok
+test_timeout (test_executor.ExecutorTests.test_timeout) ... ok
+test_unknown_column (test_executor.ExecutorTests.test_unknown_column) ... ok
+test_unknown_database_interrupts_evaluation (test_executor.ExecutorTests.test_unknown_database_interrupts_evaluation) ... ok
+test_write_never_opens_database (test_executor.ExecutorTests.test_write_never_opens_database) ... ok
+test_both_orders_refunded (test_reward.RewardTests.test_both_orders_refunded) ... ok
+test_one_refund (test_reward.RewardTests.test_one_refund) ... ok
+test_snapshots_are_independent (test_reward.RewardTests.test_snapshots_are_independent) ... ok
+test_split_refund (test_reward.RewardTests.test_split_refund) ... ok
+test_two_refunds (test_reward.RewardTests.test_two_refunds) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.006s
+
+OK

@@ -1,0 +1,14 @@
+Python 3.11.18
+dbgpt 0.8.3
+dbgpt-ext 0.8.3
+OK dbgpt.agent AgentContext
+OK dbgpt.agent AgentMemory
+OK dbgpt.agent LLMConfig
+OK dbgpt.agent UserProxyAgent
+OK dbgpt.agent.expand.data_scientist_agent DataScientistAgent
+OK dbgpt.agent.resource SQLiteDBResource
+OK dbgpt.configs.model_config ROOT_PATH
+OK dbgpt.util.tracer initialize_tracer
+OK dbgpt.model.proxy.llms.siliconflow SiliconFlowLLMClient
+OK dbgpt_ext.datasource.rdbms.conn_sqlite SQLiteConnector
+No broken requirements found.
