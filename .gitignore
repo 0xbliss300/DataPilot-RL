@@ -1,14 +1,63 @@
+# 本地环境和个人开发资料
 .venv/
+/venv/
+.env
+.env.*
+!.env.example
+!.env.template
+/course/
+work_notes
+AGENTS.md
+
+# Python 构建、测试和工具缓存
 __pycache__/
 *.pyc
-.env
-/course/
+*.pyo
 *.egg-info/
 build/
 dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+.coverage.*
+/htmlcov/
+/coverage.xml
+
+# SQLite 临时库、事务日志和共享内存
 *.sqlite
 *.sqlite3
 *.db
-*.db-journal
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+
+# 模型权重、训练检查点和实验日志
 artifacts/
+/checkpoints/
+/outputs/
+/runs/
+/wandb/
+/mlruns/
+.cache/huggingface/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+pytorch_model*.bin
 *.log
+
+# 本地验收日志和逐题预测，仅保留 README 引用的基线样例
+/reports/*.txt
+/reports/*.jsonl
+!/reports/base-dev.jsonl
+
+# 编辑器和操作系统生成的本地文件
+.idea/
+.vscode/*.local.json
+*.code-workspace
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store

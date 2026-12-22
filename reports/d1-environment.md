@@ -1,4 +1,4 @@
-﻿# D1 环境与验收记录
+# D1 环境与验收记录
 
 ## SQL 评测
 
@@ -12,11 +12,11 @@ Windows、Conda 环境 datapilot-rl，Python 3.11.18，SQLite 3.54.1，SQLGlot 2
 | 训练侧审计 | 重复关联 7700 / 15700，连接丢行 4200 / NULL，月份边界 600 / 1300，等额误去重 1800 / 900。每对先列正确值，单位为分 |
 | 用途隔离 | 训练奖励 3 份、训练审计 4 份、独立探针 1 份。隐藏评测仅登记用途，D2 冻结题库 |
 
-[逐项测试输出](d1-tests.txt) · [逐快照结果及反例](d1-results.json)
+在仓库根目录运行 `python -X utf8 -m unittest discover -s tests -v` 查看逐项测试输出。另见[逐快照结果及反例](d1-results.json)。
 
-## DB-GPT
+## DataPilot-Agent 的 DB-GPT 环境
 
-上游为 [eosphoros-ai/DB-GPT](https://github.com/eosphoros-ai/DB-GPT/tree/95e9ea01b2e6250d387f4219fdc1f22c9f22f422)。提交 95e9ea01b2e6250d387f4219fdc1f22c9f22f422，分支 feature/datapilot-v1。采用浅克隆与稀疏检出，包含 packages/dbgpt-core、packages/dbgpt-ext 和 examples/agents。应用使用独立环境 datapilot-agent。
+上游为 [eosphoros-ai/DB-GPT](https://github.com/eosphoros-ai/DB-GPT/tree/95e9ea01b2e6250d387f4219fdc1f22c9f22f422)。提交 95e9ea01b2e6250d387f4219fdc1f22c9f22f422，本地应用分支 main。采用浅克隆与稀疏检出，包含 packages/dbgpt-core、packages/dbgpt-ext 和 examples/agents。应用使用独立环境 datapilot-agent。
 
 ### 接入位置
 
@@ -33,18 +33,14 @@ Windows、Conda 环境 datapilot-rl，Python 3.11.18，SQLite 3.54.1，SQLGlot 2
 
 ### 导入验收
 
-[SQL 示例与 SQLite 连接器导入结果](d1-imports.txt) 共 10 项，两个 Conda 环境的 pip check 均通过。Python 3.11.18，dbgpt 与 dbgpt-ext 均为 0.8.3，从同一提交的本地源码加载。使用上游锁文件的 MCP 1.27.2、httpx-sse 0.4.0 和 cachetools 5.5.2，避免新版本缺少导入项或与 Pydantic 字段检查冲突。
+SQL 示例与 SQLite 连接器的 10 项导入检查均通过，两个 Conda 环境的 pip check 均通过。Python 3.11.18，dbgpt 与 dbgpt-ext 均为 0.8.3，从同一提交的本地源码加载。使用上游锁文件的 MCP 1.27.2、httpx-sse 0.4.0 和 cachetools 5.5.2，避免新版本缺少导入项或与 Pydantic 字段检查冲突。
 
-从 DB-GPT 仓库根目录复查当前环境。
+从独立的 DataPilot-Agent 仓库根目录复查当前环境。
 
 ~~~cmd
 conda activate datapilot-agent
-python -X utf8 examples/agents/datapilot/check_environment.py
+python -X utf8 scripts/check_environment.py
 python -m pip check
 ~~~
 
-在新的 Windows Python 3.11 环境安装时，先检出上述固定提交，从仓库根目录运行以下命令。依赖快照仅覆盖本次 SQL Agent 预检。
-
-~~~cmd
-python -m pip install -r examples/agents/datapilot/requirements-win-py311.txt -e packages/dbgpt-core -e packages/dbgpt-ext
-~~~
+D2 复查时，DB-GPT 已移至 DataPilot-Agent 同级目录。脚本仅在检查进程中加入两个源码路径，核对固定提交和实际导入位置。当前环境直接运行 import dbgpt 会失败，后续真实会话需单独配置源码路径或重新安装。原 requirements-win-py311.txt 未在当前仓库找到，尚未验证全新环境安装。

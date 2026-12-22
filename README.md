@@ -1,65 +1,210 @@
-# DataPilot-RL
+<h1 align="center">DataPilot-RL</h1>
 
-**面向电商分析的 Text-to-SQL 多快照评测与强化学习研究项目。**
+<p align="center"><strong>面向电商分析的 Text-to-SQL 多快照评测与强化学习研究项目</strong></p>
 
-一条 SQL 在单笔退款数据上算对了，遇到同一订单分两次退款时，还能算对吗？DataPilot-RL 让同一条查询在多份 SQLite 数据上运行，逐份比对业务结果，为每个候选生成奖励和失败原因。
+<p align="center">
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" /></a>
+  <a href="src/datapilot/executor.py"><img src="https://img.shields.io/badge/SQLite-read--only-003B57?logo=sqlite&logoColor=white" alt="SQLite 只读执行" /></a>
+  <a href="reports/d2.md"><img src="https://img.shields.io/badge/Base-Qwen2.5--Coder--1.5B-6554C0" alt="Qwen2.5-Coder-1.5B" /></a>
+</p>
 
-当前版本提供可独立运行的离线评测器。示例使用合成数据和手写 SQL，已在 Windows、Python 3.11 环境通过 35 项回归测试。模型训练和 DB-GPT 会话集成仍在开发计划中。
+<p align="center">
+  <a href="#评测演示">评测演示</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#项目结构">项目结构</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#数据与基线">数据与基线</a> ·
+  <a href="#开发路线">开发路线</a>
+</p>
 
-[快速开始](#快速开始) · [评测结果](reports/d1-results.json) · [测试记录](reports/d1-tests.txt) · [环境说明](reports/d1-environment.md)
+**一条 SQL 在今天的订单库里算对了，明天多出一笔退款，它还能算对吗？**
+
+DataPilot-RL 用多份表结构相同、业务数据不同的 SQLite 数据库检验同一条 SQL。你可以查看每份快照的执行结果，找出让查询出错的数据变化，再把各份结果合成一个可用于强化学习的奖励。
+
+目前可以在 CPU 上运行退款案例、构建合成题库和评测已有 SQL，也可以在 CUDA 环境中运行 Qwen 基线。[首次开发集评测](reports/d2.md)已经完成，监督微调（SFT）和强化学习（GRPO）正在规划中。
+
+## 评测演示
+
+> 2025 年 3 月下单的订单，扣除全部成功退款后，净销售额是多少？
+
+3 月有两笔订单，实付分别为 10,000 分和 5,000 分。第一笔订单先退了 1,000 分，又退了 500 分。正确净额是 **13,500 分**。
+
+如果直接把订单表和退款表关联，第一笔订单会出现两行。两笔退款都扣对了，但 10,000 分的实付金额也被加了两次。把退款先按订单汇总，就能避免这次重复计算。
+
+| 同一道题的三份快照               | 正确净额（分） | 查询 A · 直接关联 | 查询 B · 先汇总退款 |
+| -------------------------------- | -------------: | -----------------: | -------------------: |
+| 订单 1 退款两笔                  |         13,500 |             23,500 |               13,500 |
+| 订单 1 只退款一笔                |         14,000 |             14,000 |               14,000 |
+| 订单 1 退款两笔，订单 2 退款一笔 |         12,700 |             22,700 |               12,700 |
+| **最终奖励**               |                |        **0** |          **1** |
+
+只用第二份快照，两条查询都能得满分。加入另外两份后，查询 A 的重复计数问题就暴露了。**同一条 SQL 必须通过该题的全部快照，才能获得 1 分。**
+
+<details>
+<summary>查看查询 B 的完整 SQL</summary>
+
+```sql
+WITH r AS (
+    SELECT order_id, SUM(cents) AS total
+    FROM refunds
+    GROUP BY order_id
+)
+SELECT SUM(o.paid_cents - COALESCE(r.total, 0))
+FROM orders o
+LEFT JOIN r ON o.id = r.order_id
+WHERE o.day >= '2025-03-01' AND o.day < '2025-04-01';
+```
+
+`LEFT JOIN` 保留没有退款的订单，`COALESCE` 将缺失的退款金额按零处理。日期按下单日筛选，4 月 1 日的订单不计入 3 月。
+
+</details>
+
+[两条查询与原始数据](data/fixtures/sales.py) · [逐快照评分](reports/d1-results.json) · [更多业务反例](data/fixtures/pairs.py)
 
 ## 快速开始
 
-使用 Python 3.11 和 Conda，从仓库根目录运行。评测会创建临时 SQLite 快照，无需 GPU、模型权重或 API 密钥。
+### 在 CPU 上复现退款案例
 
-~~~sh
+使用 Python 3.11 和 Conda，无需模型权重、GPU 或 API 密钥。以下命令从克隆仓库开始，已有项目和环境时可直接运行最后一行。
+
+```bash
 git clone https://github.com/0xbliss300/DataPilot-RL.git
 cd DataPilot-RL
 conda create -n datapilot-rl python=3.11 -y
 conda activate datapilot-rl
 python -m pip install -e .
 python -X utf8 -m data.fixtures.verify
-~~~
+```
 
-已有对应环境时可跳过创建步骤。命令输出 JSON，查看 `scores.A.scores` 和 `scores.B.scores` 即可复现下表。运行全部测试：
+输出为 JSON。查看 `scores.A.scores` 和 `scores.B.scores`，预期分别为 `[0, 1, 0]` 和 `[1, 1, 1]`。
 
-~~~sh
+### 核对题库并运行测试
+
+在仓库根目录运行。生成器根据固定种子重建数据，若新内容与已冻结的清单不同，会停止并提示差异。
+
+```bash
+python -X utf8 -m datapilot.dataset
 python -X utf8 -m unittest discover -s tests -v
-~~~
+```
 
-## 多快照奖励
+[测试集](tests/)覆盖只读执行、空结果、重复行、金额精度、快照评分和数据划分。标准 SQL 的结果还会与[独立 Python 聚合结果](tests/test_dataset.py)核对。
 
-以“统计 3 月下单的订单扣除退款后的净销售额”为例。如果每个订单只有一笔退款，直接关联订单表和退款表就能算对。一旦同一订单分两次退款，关联结果中就会出现两行相同的订单实付金额，导致销售额被高估。
+## 项目结构
 
-DataPilot-RL 在表结构相同、数据不同的多份 SQLite 数据库快照上运行同一条 SQL。每份快照独立核对结果，只有全部通过才给这条 SQL 记 1 分。
+```text
+DataPilot-RL/
+├── configs/
+│   └── study.yaml            # 实验分组、随机种子、生成预算与训练步数规则
+├── contracts/v1/             # SQL 生成接口的 JSON Schema 与请求、响应、错误样例
+├── data/
+│   ├── fixtures/             # 退款案例、反例、探针与快照登记
+│   └── manifests/            # 冻结的题目、模板、种子和结果摘要
+│       ├── train.jsonl       # 训练示范及 GRPO 采样标记
+│       ├── dev.jsonl         # 开发集 SQL 题与澄清题
+│       ├── test.jsonl        # 独立测试集
+│       └── challenge.jsonl   # 关联与聚合挑战集
+├── src/datapilot/
+│   ├── dataset.py            # 生成题目、重建 SQLite 快照
+│   ├── prompts.py            # 组织问题、表结构和业务口径
+│   ├── model.py              # 加载本地 Qwen 权重，逐题生成 SQL
+│   ├── executor.py           # 检查查询并限制 SQLite 执行权限与资源
+│   ├── compare.py            # 按题目规则比较查询结果
+│   ├── reward.py             # 合并多份快照的得分，保留失败原因
+│   └── evaluate.py           # 回放开发集输出，计算首次执行准确率
+├── tests/                    # 单元测试、回归测试与数据核对
+├── reports/
+│   ├── d1-results.json       # 固定查询的逐快照结果
+│   ├── base-dev.jsonl        # 模型原始输出、执行状态与逐题得分
+│   └── d2.md                 # 基线环境、失败分析与实验范围
+├── artifacts/                # 本地模型和推理输出，Git 忽略
+├── pyproject.toml            # Python 包与评测依赖
+└── README.md
+```
 
-下表展示了两条固定查询在合成数据上的实测结果，金额单位为分。
+## 工作原理
 
-| 退款情况 | 预期净额 | 直接关联后求和 | 先按订单汇总退款再关联 |
-|---|---:|---:|---:|
-| 订单 1 退款两笔 | 13,500 | 23,500 | 13,500 |
-| 订单 1 退款一笔 | 14,000 | 14,000 | 14,000 |
-| 订单 1 退款两笔，订单 2 退款一笔 | 12,700 | 22,700 | 12,700 |
-| **最终奖励** | — | **0** | **1** |
+```mermaid
+flowchart LR
+    A[问题、表结构与业务口径] --> B[模型生成一条 SQL]
+    B --> C[只读执行器]
+    D[按种子重建的多份快照] --> C
+    C --> E[逐份比较结果]
+    F[离线标准结果] --> E
+    E --> G[逐题报告与失败原因]
+    E --> H[多快照奖励]
+```
 
-[查询 A 和 B](data/fixtures/sales.py) 在单退款快照上都得 1 分。加入另外两份快照后，A 的奖励变为 0，B 仍为 1。通过有限快照只能说明查询通过了这些用例。评测器还提供[四组独立反例](data/fixtures/pairs.py)，覆盖重复关联、连接丢行、月份边界和等额误去重。
+**输入与答案分离。** [提示构造器](src/datapilot/prompts.py)只向模型提供问题、方言、表结构、字段关系和业务规则。标准 SQL 与快照摘要留在离线评测侧。
 
-## 评测流程
+**按业务结果判分。** [比较器](src/datapilot/compare.py)允许不同写法产生相同结果。无序题保留重复行的出现次数，排名题检查顺序，空结果也检查列数。金额按整数分比较，比率可以指定容差。
 
-| 模块 | 职责 |
-|---|---|
-| [快照登记](data/fixtures/registry.py) | 区分训练奖励、训练侧审计、应用探针和隐藏评测，检查编号与数据重复。隐藏集目前只预留用途。 |
-| [执行器](src/datapilot/executor.py) | SQLGlot 检查单条查询，SQLite 限制表、列与函数访问，记录耗时、截断状态和错误分类。 |
-| [比较器](src/datapilot/compare.py) | 空表检查列数，无序结果保留重复次数，排名题检查顺序，金额用整数分，比率按业务键和容差比较。 |
-| [评分器](src/datapilot/reward.py) | 逐快照保留分数与失败原因。候选失败计 0 分，标准结果损坏或数据库不可用时中断评测。 |
+**区分查询错误和评测故障。** [评分器](src/datapilot/reward.py)记录每份快照的得分与原因，最终取最低分。如果标准结果损坏或数据库不可用，评测中断，避免把环境故障记为模型答错。
 
-文件快照通过登记的数据库编号访问，在独立进程中只读打开，并限制时间、行数和字节数。内存库只接受预先登记的固定查询。当前验证范围为本机合成数据，SQLite 堆上限只覆盖数据库分配的内存，部署时仍需配置操作系统级资源隔离。
+### 执行边界
 
-## 训练与评估计划
+[执行器](src/datapilot/executor.py)通过 SQLGlot 检查单条查询，限制可访问的表、列和函数。生成的 SQL 在独立进程中只读访问文件快照，并受超时、行数和字节数限制。内存库只运行预先登记的固定查询。
 
-项目将从同一份监督微调权重出发，对比单快照奖励和多快照奖励。多快照能识别部分碰巧答对的查询，也可能让模型更难获得正奖励。实验将同时评估这两种影响。
+项目目前使用本地合成数据。有限快照只能检验已覆盖的场景。接入真实业务库前，还需配置最小权限、操作系统级资源隔离和业务复核。
 
-- **监督微调**　以 Qwen2.5-Coder-1.5B-Instruct 为基座，用 LoRA 学习从业务问题和表结构生成 SQL。
-- **强化学习**　使用 GRPO 分别训练两个分支，保持题目顺序和训练步数一致，改变奖励使用的快照数量。
-- **独立评估**　在训练未见的快照上比较首次生成 SQL 的执行准确率，记录错误查询获得正奖励的比例、同组候选得分有差异的比例和训练成本。
-- **应用集成**　计划通过 FastAPI 提供 SQL 生成服务，由 DB-GPT 电商分析助手调用。标准答案和训练用反例仅供离线评测使用。
+## 数据与基线
+
+题库使用订单、订单明细、商品和退款四张表。退款只能追溯到订单，因此题库不要求把退款分摊到商品品类。各集合按模板和种子分开，共有 **82 个模板族、900 道 SQL 题、10 道澄清题、2,120 个快照实例**。
+
+| 集合                                    |       规模 | 用途                                      |
+| --------------------------------------- | ---------: | ----------------------------------------- |
+| [训练集](data/manifests/train.jsonl)     |     480 道 | 40 个模板族，SFT 示范，其中 160 道标记为 GRPO 采样题 |
+| [开发集](data/manifests/dev.jsonl)       | 100 + 10 道 | 10 个模板族用于评测，10 道澄清题单独保留  |
+| [独立测试集](data/manifests/test.jsonl)  |     120 道 | 评估训练未见的 12 个模板族                |
+| [挑战集](data/manifests/challenge.jsonl) |     200 道 | 20 个关联与聚合陷阱模板族，每族 10 道，单独报告 |
+
+### Qwen 开发集结果（d2-v1 历史基线）
+
+[Qwen2.5-Coder-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct) 在早期 `d2-v1` 开发集（25 道 SQL 题）上每题只生成一次，不进行错误修复。单笔退款和拆分退款两份快照都匹配才算答对。首次执行准确率（EX）为 **5/25，即 20%**。扩充至 `d2-v2`（100 道开发 SQL 题）后，可重新运行本地推理脚本刷新开发集基线。
+
+| 题型     | 通过 | 逐题复核发现                                   |
+| -------- | ---: | ---------------------------------------------- |
+| 单表查询 |  5/5 | 额外关联了明细表，按订单去重后结果正确         |
+| 聚合     |  0/5 | 引用了明细表中不存在的 `cents` 列            |
+| 关联     |  0/5 | 把订单表主键 `id` 写成了 `order_id`        |
+| 日期     |  0/5 | 把快照截止日 4 月 30 日当成了题目要求的 3 月底 |
+| 退款     |  0/5 | 同一层嵌套 `SUM`，且内连接会丢掉无退款订单   |
+
+这 25 道题来自 5 个模板族，共用一套表结构。成绩仅反映本项目的合成开发集，跨库表现尚未评估。[逐题输出](reports/base-dev.jsonl)保留了原始 SQL、生成耗时、Token 数量及每份快照的判分结果。
+
+<details>
+<summary>从逐题报告重算 EX，无需模型</summary>
+
+```bash
+python -X utf8 -c "import json,pathlib; rows=[json.loads(s) for s in pathlib.Path('reports/base-dev.jsonl').read_text(encoding='utf8').splitlines()]; print(sum(r['ex'] for r in rows)/len(rows))"
+```
+
+</details>
+
+<details>
+<summary>在本地 CUDA 环境重新生成并评测 SQL</summary>
+
+以下命令适用于 Windows CMD。推理环境 `llm` 使用 PyTorch 2.9.0+cu130 和 Transformers 4.57.1。请按[基线记录](reports/d2.md)中的模型版本准备权重、配置和分词器，放到 `artifacts/base/`。推理脚本会核对权重摘要。
+
+```cmd
+conda activate llm
+set PYTHONPATH=%CD%\src
+python -X utf8 -m datapilot.model
+conda activate datapilot-rl
+python -X utf8 -m datapilot.evaluate
+```
+
+推理脚本只新建 `artifacts/base-outputs.jsonl`。已有该文件时，直接执行最后两行即可重新评分。评测会更新 `reports/base-dev.jsonl`，如需保留旧报告，请先另存一份。
+
+</details>
+
+## 开发路线
+
+| 阶段          | 状态   | 目标                                                       |
+| ------------- | ------ | ---------------------------------------------------------- |
+| 多快照评测    | 已完成 | 用固定查询验证重复关联、连接丢行、月份边界和等额误去重     |
+| 数据与基线    | 已完成 | 冻结数据划分，记录原始模型的逐题表现                       |
+| 监督微调      | 计划中 | 使用 LoRA 微调 Qwen，重载权重后复测开发集                  |
+| GRPO 对照实验 | 计划中 | 从同一份 SFT 权重出发，比较单快照和多快照奖励对模型的影响  |
+| 服务与应用    | 计划中 | 提供 SQL 生成服务，接入 DataPilot-Agent 并完成真实会话验证 |
+
+[实验配置](configs/study.yaml)预先约定了对照组、生成预算和检查点选择规则。后续实验将同时观察两件事：多快照能过滤多少碰巧答对的 SQL，以及更严格的判分会让多少组训练候选全部得零分。
