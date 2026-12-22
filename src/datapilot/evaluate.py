@@ -65,6 +65,12 @@ def evaluate(tasks, predictions, workers=1):
         return list(pool.map(score, tasks, predictions))
 
 
+def format_ex(rows):
+    """按实际评测题数汇总 EX，每道题只计一次。"""
+    correct = sum(row["ex"] for row in rows)
+    return f"EX {correct}/{len(rows)} ({correct / len(rows):.2%})"
+
+
 def main():
     """默认从原始预测生成报告，--replay 从公开报告重新执行且不写文件。"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -86,6 +92,7 @@ def main():
             if old["ex"] != new["ex"] or outcomes(old) != outcomes(new):
                 raise ValueError(f"回放结果不一致: {new['id']}")
     else:
+        target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf8") as out:
             for row in rows:
                 print(json.dumps(row, ensure_ascii=False), file=out)
@@ -93,7 +100,7 @@ def main():
     correct = Counter(r["template"] for r in rows if r["ex"])
     for key, count in totals.items():
         print(key, correct[key], "/", count)
-    print("EX", sum(correct.values()), "/", len(rows))
+    print(format_ex(rows))
 
 
 def outcomes(row):

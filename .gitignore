@@ -48,11 +48,8 @@ artifacts/
 pytorch_model*.bin
 *.log
 
-# 本地验收日志和逐题预测，仅保留 README 引用的基线样例
-/reports/*.txt
-/reports/*.jsonl
-!/reports/base-dev.jsonl
-!/reports/base-dev-d2-v2.jsonl
+# 评测结果仅保存在本地
+/reports/
 
 # 编辑器和操作系统生成的本地文件
 .idea/

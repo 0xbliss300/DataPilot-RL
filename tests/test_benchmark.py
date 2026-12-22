@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from datapilot.benchmark import check_predictions, identity, sql_tasks, training_tasks
-from datapilot.evaluate import evaluate, score
+from datapilot.evaluate import evaluate, format_ex, score
 from datapilot.model import resume_index
 from datapilot.sft.sft_data import audit, encode_example
 
@@ -30,6 +30,11 @@ class BenchmarkTests(unittest.TestCase):
         cls.dev = sql_tasks("dev")
         cls.task = cls.dev[0]
         cls.pred = dict(**identity(cls.task), raw=cls.task["gold_sql"], complete=True)
+
+    def test_ex_percentage(self):
+        self.assertEqual(format_ex([{"ex": 1}, {"ex": 0}, {"ex": 0}]), "EX 1/3 (33.33%)")
+        self.assertEqual(format_ex([{"ex": 0}]), "EX 0/1 (0.00%)")
+        self.assertEqual(format_ex([{"ex": 1}]), "EX 1/1 (100.00%)")
 
     def test_splits(self):
         self.assertEqual(len(self.dev), 100)
@@ -64,6 +69,16 @@ class BenchmarkTests(unittest.TestCase):
             path.write_text(line, encoding="utf8")
             with self.assertRaises(ValueError):
                 resume_index(path, self.dev, True)
+
+    def test_adapter_resume(self):
+        info = dict(adapter="sft-v1", adapter_sha256="a", adapter_config_sha256="b")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "sft.jsonl"
+            path.write_text(json.dumps(dict(self.pred, **info)) + "\n", encoding="utf8")
+            self.assertEqual(resume_index(path, self.dev, True, info), 1)
+            for other in (None, dict(info, adapter_sha256="c"), dict(info, adapter_config_sha256="c")):
+                with self.assertRaises(ValueError):
+                    resume_index(path, self.dev, True, other)
 
     def test_invalid_snapshots(self):
         snapshots = self.task["snapshots"]

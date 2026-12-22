@@ -75,6 +75,7 @@ def main():
         if REPORT.exists():
             parser.error("已有报告，请使用 --replay")
         report = audit(read(RAW), args.workers)
+        REPORT.parent.mkdir(parents=True, exist_ok=True)
         with REPORT.open("x", encoding="utf8") as out:
             print(json.dumps(report, ensure_ascii=False, indent=2), file=out)
     print(report["summary"])

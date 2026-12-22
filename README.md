@@ -5,7 +5,7 @@
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" /></a>
   <a href="src/datapilot/executor.py"><img src="https://img.shields.io/badge/SQLite-read--only-003B57?logo=sqlite&logoColor=white" alt="SQLite 只读执行" /></a>
-  <a href="reports/d2.md"><img src="https://img.shields.io/badge/Base-Qwen2.5--Coder--1.5B-6554C0" alt="Qwen2.5-Coder-1.5B" /></a>
+  <a href="src/datapilot/model.py"><img src="https://img.shields.io/badge/Base-Qwen2.5--Coder--1.5B-6554C0" alt="Qwen2.5-Coder-1.5B" /></a>
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 
 DataPilot-RL 用多份表结构相同、业务数据不同的 SQLite 数据库检验同一条 SQL。你可以查看每份快照的执行结果，找出让查询出错的数据变化，再把各份结果合成一个可用于强化学习的奖励。
 
-目前可以在 CPU 上运行退款案例、构建合成题库和评测已有 SQL，也可以在 CUDA 环境中运行 Qwen 基线。[首次开发集评测](reports/d2.md)已经完成，LoRA SFT 已完成训练前检查，尚未训练。GRPO 已完成奖励预检。
+可以在 CPU 上运行退款案例、构建合成题库和评测已有 SQL，也可以在 CUDA 环境中运行 Qwen 基线、LoRA 微调和训练前奖励预检。
 
 ## 评测演示
 
@@ -59,7 +59,7 @@ WHERE o.day >= '2025-03-01' AND o.day < '2025-04-01';
 
 </details>
 
-[两条查询与原始数据](data/fixtures/sales.py) · [逐快照评分](reports/d1-results.json) · [更多业务反例](data/fixtures/pairs.py)
+[两条查询与原始数据](data/fixtures/sales.py) · [逐快照评分](data/fixtures/verify.py) · [更多业务反例](data/fixtures/pairs.py)
 
 ## 快速开始
 
@@ -120,11 +120,6 @@ DataPilot-RL/
 │   ├── reward.py             # 合并多份快照的得分，保留失败原因
 │   └── evaluate.py           # 回放开发集输出，计算首次执行准确率
 ├── tests/                    # 单元测试、回归测试与数据核对
-├── reports/
-│   ├── d1-results.json       # 固定查询的逐快照结果
-│   ├── base-dev.jsonl        # 保留 d2-v1 历史基线
-│   ├── base-dev-d2-v2.jsonl  # 当前开发集原始 SQL 与双快照判分
-│   └── d2.md                 # 基线环境、失败分析与实验范围
 ├── artifacts/                # 本地模型和推理输出，Git 忽略
 ├── pyproject.toml            # Python 包与评测依赖
 └── README.md
@@ -139,7 +134,7 @@ flowchart LR
     D[按种子重建的多份快照] --> C
     C --> E[逐份比较结果]
     F[离线标准结果] --> E
-    E --> G[逐题报告与失败原因]
+    E --> G[逐题得分与失败原因]
     E --> H[多快照奖励]
 ```
 
@@ -166,63 +161,35 @@ flowchart LR
 | [独立测试集](data/manifests/test.jsonl)  |     120 道 | 评估训练未见的 12 个模板族                |
 | [挑战集](data/manifests/challenge.jsonl) |     200 道 | 20 个关联与聚合陷阱模板族，每族 10 道，单独报告 |
 
-### Qwen 开发集结果（d2-v2）
+### Qwen 开发集评测（d2-v2）
 
-**首次双快照 EX 为 13/100。** 只看单笔退款快照有 23 题通过，另 10 题在多笔退款时把单笔金额和整单累计金额混淆。这 10 题来自同一模板。[实验报告](reports/d2-v2.md)列出各模板成绩和适用范围，[逐题记录](reports/base-dev-d2-v2.jsonl)保留原始 SQL。
-
-在 datapilot-rl 环境运行 `python -X utf8 -m datapilot.evaluate --replay`，可从逐题记录重新执行并核对结果，无需下载模型。使用本地 Qwen 分词器时，在下方配置好的 llm 环境运行 `python -X utf8 -m datapilot.sft.sft_data`，可检查训练标签与样本长度。480 条示范中有 472 对不同问答，原始样本频次已保留。
-
-### Qwen 开发集结果（d2-v1 历史基线）
-
-[Qwen2.5-Coder-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct) 在早期 `d2-v1` 开发集（25 道 SQL 题）上每题只生成一次，不进行错误修复。单笔退款和拆分退款两份快照都匹配才算答对。首次执行准确率（EX）为 **5/25，即 20%**。两版题目和模板分布不同，不能用分数差衡量模型提升。
-
-| 题型     | 通过 | 逐题复核发现                                   |
-| -------- | ---: | ---------------------------------------------- |
-| 单表查询 |  5/5 | 额外关联了明细表，按订单去重后结果正确         |
-| 聚合     |  0/5 | 引用了明细表中不存在的 `cents` 列            |
-| 关联     |  0/5 | 把订单表主键 `id` 写成了 `order_id`        |
-| 日期     |  0/5 | 把快照截止日 4 月 30 日当成了题目要求的 3 月底 |
-| 退款     |  0/5 | 同一层嵌套 `SUM`，且内连接会丢掉无退款订单   |
-
-这 25 道题来自 5 个模板族，共用一套表结构。成绩仅反映本项目的合成开发集，跨库表现尚未评估。[逐题输出](reports/base-dev.jsonl)保留了原始 SQL、生成耗时、Token 数量及每份快照的判分结果。
-
-<details>
-<summary>从 d2-v2 逐题报告重算 EX，无需模型</summary>
-
-```bash
-python -X utf8 -c "import json,pathlib; rows=[json.loads(s) for s in pathlib.Path('reports/base-dev-d2-v2.jsonl').read_text(encoding='utf8').splitlines()]; print(sum(r['ex'] for r in rows)/len(rows))"
-```
-
-</details>
+每题只生成一次 SQL，单笔退款和拆分退款两份快照都匹配才算答对。使用本地 Qwen 分词器时，运行 `python -X utf8 -m datapilot.sft.sft_data` 可检查训练标签与样本长度。
 
 <details>
 <summary>在本地 CUDA 环境重新生成并评测 SQL</summary>
 
-以下命令适用于 Windows CMD。推理环境 `llm` 使用 PyTorch 2.9.0+cu130 和 Transformers 4.57.1。请按[基线记录](reports/d2.md)中的模型版本准备权重、配置和分词器，放到 `artifacts/base/`。推理脚本会核对权重摘要。
+以下命令适用于 Windows CMD。推理环境 `llm` 使用 PyTorch 2.9.0+cu130 和 Transformers 4.57.1。请按[实验配置](configs/study.yaml)中的模型版本准备权重、配置和分词器，放到 `artifacts/base/`。推理脚本会核对权重摘要。
 
 ```cmd
 conda activate llm
 set PYTHONPATH=%CD%\src
 python -X utf8 -m datapilot.model --resume
 conda activate datapilot-rl
-python -X utf8 -m datapilot.evaluate --output reports/local-dev.jsonl
+python -X utf8 -m datapilot.evaluate
 ```
 
-推理结果保存在 `artifacts/base-outputs-d2-v2.jsonl`。加上 `--resume` 时先校验已完成的记录，再从下一题继续。默认不覆盖已有预测或报告。重新评分时用 `--output` 指定尚不存在的文件。使用 `--workers 3` 可并发评测三道题。普通 CPU 回放无需 PyTorch，推理和训练数据检查需要 Transformers 和 PyYAML。
+推理结果保存在 `artifacts/base-outputs-d2-v2.jsonl`。加上 `--resume` 时先校验已完成的记录，再从下一题继续。默认不覆盖已有文件。重新评分时用 `--output` 指定尚不存在的文件。使用 `--workers 3` 可并发评测三道题。普通 CPU 回放无需 PyTorch，推理和训练数据检查需要 Transformers 和 PyYAML。
 
 </details>
 
 ## 训练前奖励预检
 
-Base 在 20 个训练模板族各抽一题，每题采样 4 条 SQL。双快照判分后，10 组有正负奖励，10 组全错。[预检报告](reports/p0-d2-v2.md)包含 4 条分歧、5 组控制反例及重复样本权重分析。此实验只做离线评分。
-
-在仓库根目录用 datapilot-rl 环境复核已保存的 80 条候选，无需 GPU。
+从 20 个训练模板族各抽一题，每题采样 4 条 SQL，检查同组候选能否得到不同奖励。先在配置好本地权重和 src 路径的环境中生成候选，再用 CPU 评分。
 
 ```bash
-python -X utf8 -m datapilot.grpo.reward_audit --replay --workers 3
+python -X utf8 -m datapilot.grpo.preflight
+python -X utf8 -m datapilot.grpo.reward_audit --workers 3
 ```
-
-如需从头生成，使用已配置本地权重和 src 路径的 llm 环境执行 `python -X utf8 -m datapilot.grpo.preflight`。原始输出写入 artifacts/base-preflight-d2-v2.jsonl。切回 datapilot-rl 后执行 `python -X utf8 -m datapilot.grpo.reward_audit --workers 3` 生成报告。两个入口均拒绝覆盖已有文件，独立复现实验请使用单独的工作副本并保留原始报告。
 
 ## LoRA SFT
 
@@ -245,7 +212,7 @@ python -X utf8 -m datapilot.sft.train_sft
 
 两种模式分别从原始基座启动，要求单张支持 BF16 的 CUDA 显卡。使用 q_proj、v_proj，秩 8，alpha 16，学习率 0.0001，微批 1，累积 8 次。先检查小样本损失和梯度，再决定是否全量训练。已有输出目录会触发报错。
 
-训练成功后保存 LoRA 适配器、分词器和 training.json，记录题号、配置、损失、梯度范数、更新步数、耗时及峰值显存。当前仅完成预检。适配器重载和开发集 EX 需要在训练后单独验证。
+训练成功后保存 LoRA 适配器、分词器和 training.json，记录题号、配置、损失、梯度范数、更新步数、耗时及峰值显存。
 
 ## 开发路线
 
@@ -253,8 +220,14 @@ python -X utf8 -m datapilot.sft.train_sft
 | ------------- | ------ | ---------------------------------------------------------- |
 | 多快照评测    | 已完成 | 用固定查询验证重复关联、连接丢行、月份边界和等额误去重     |
 | 数据与基线    | 已完成 | 冻结数据划分，记录原始模型的逐题表现                       |
-| 监督微调      | 代码已写，待训练 | 使用 LoRA 微调 Qwen，重载权重后复测开发集                  |
+| 监督微调      | 已实现 | 使用 LoRA 微调 Qwen，重载权重后复测开发集                  |
 | GRPO 对照实验 | 计划中 | 从同一份 SFT 权重出发，比较单快照和多快照奖励对模型的影响  |
 | 服务与应用    | 计划中 | 提供 SQL 生成服务，接入 DataPilot-Agent 并完成真实会话验证 |
 
 [实验配置](configs/study.yaml)预先约定了对照组、生成预算和检查点选择规则。后续实验将同时观察两件事：多快照能过滤多少碰巧答对的 SQL，以及更严格的判分会让多少组训练候选全部得零分。
+
+### 全量 SFT 开发集评测
+
+在 datapilot-rl 环境中，从仓库根目录执行 `python -X utf8 -m datapilot.sft.eval_sft`。需要本地基座 artifacts/base 和全量训练适配器 artifacts/sft-v1。沿用 Base 的提示和贪心解码，对 d2-v2 开发集 100 道 SQL 题各生成一次，再用双快照评分。添加 `--resume` 可校验权重与配置后继续生成或重新评分。
+
+Base 和 SFT 评测的最后一行均显示 EX 答对题数、总题数和百分比，百分比保留两位小数。

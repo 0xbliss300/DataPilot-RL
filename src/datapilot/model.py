@@ -11,7 +11,7 @@ from .benchmark import (MAX_NEW_TOKENS, PREDICTIONS, REVISION, SEED,
 from .prompts import prompt
 
 
-def resume_index(path, tasks, resume):
+def resume_index(path, tasks, resume, adapter_info=None):
     """返回下一题的索引。禁止覆盖旧记录或向残缺 JSONL 追加。"""
     if not path.exists():
         return 0
@@ -20,6 +20,10 @@ def resume_index(path, tasks, resume):
     content = path.read_bytes()
     rows = [json.loads(line) for line in content.splitlines()]
     check_predictions(tasks, rows, partial=True)
+    for row in rows:
+        if any(row.get(k) != (adapter_info or {}).get(k)
+               for k in ("adapter", "adapter_sha256", "adapter_config_sha256")):
+            raise ValueError("预测的适配器或配置与当前模型不一致")
     if rows and not content.endswith(b"\n"):
         raise ValueError("预测文件末尾缺少换行，请先检查最后一条记录")
     return len(rows)
@@ -57,16 +61,29 @@ def main():
     parser.add_argument("--resume", action="store_true", help="核对已有记录后从下一题继续")
     args = parser.parse_args()
     check_study()
-    tasks = sql_tasks("dev")
-    start_at = resume_index(PREDICTIONS, tasks, args.resume)
+    generate_dev(sql_tasks("dev"), PREDICTIONS, args.resume)
+
+
+def generate_dev(tasks, path, resume, adapter=None):
+    """共用 Base 的逐题生成流程，续跑前校验 LoRA 权重和配置。"""
+    info = {}
+    if adapter is not None:
+        info = dict(adapter=adapter.name,
+                    adapter_sha256=hashlib.sha256((adapter / "adapter_model.safetensors").read_bytes()).hexdigest(),
+                    adapter_config_sha256=hashlib.sha256((adapter / "adapter_config.json").read_bytes()).hexdigest())
+    start_at = resume_index(path, tasks, resume, info)
     if start_at == len(tasks):
         print(f"已有完整预测，共 {start_at} 题")
         return
 
     import torch
     tokenizer, model, env, stop_ids = load_base()
-    mode = "a" if args.resume and PREDICTIONS.exists() else "x"
-    with PREDICTIONS.open(mode, encoding="utf8") as out:
+    if adapter is not None:
+        import peft
+        model = peft.PeftModel.from_pretrained(model, str(adapter), local_files_only=True).eval()
+        env["peft"] = peft.__version__
+    mode = "a" if resume and path.exists() else "x"
+    with path.open(mode, encoding="utf8") as out:
         for task in tasks[start_at:]:
             # 只将业务问题送进提示构造器，标准 SQL 和快照摘要保留在离线侧。
             messages = [{"role": "user", "content": prompt(task["question"])}]
@@ -77,7 +94,7 @@ def main():
                 result = model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False)
             tokens = result[0, inputs.input_ids.shape[1]:]
             text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
-            row = dict(**identity(task), environment=env, input_tokens=inputs.input_ids.shape[1],
+            row = dict(**identity(task), **info, environment=env, input_tokens=inputs.input_ids.shape[1],
                        elapsed_ms=round((perf_counter()-start)*1000, 2),
                        tokens=len(tokens), complete=int(tokens[-1]) in stop_ids, raw=text)
             print(json.dumps(row, ensure_ascii=False), file=out, flush=True)
