@@ -1,7 +1,7 @@
-# 数据版本和提示版本分别冻结。只允许使用 train.jsonl，保留 480 条的原频次。
+# 数据版本和提示版本分别冻结。只允许使用 train.jsonl（1200 条：保留原有 480 条原频次并新增 720 条）。
 model: Qwen/Qwen2.5-Coder-1.5B-Instruct
 revision: 2e1fd397ee46e1388853d2af2c993145b0f1098a
-data_version: d2-v2
+data_version: d2-v2-train1200
 prompt_version: d2-v1
 seed: 42
 target_modules: [q_proj, v_proj]
@@ -11,7 +11,7 @@ dropout: 0.0
 learning_rate: 0.0001
 micro_batch: 1
 gradient_accumulation: 8
-epochs: 1
+epochs: 4
 max_length: 512
 # 小样本重复拟合，单独保存，不会自动开始全量训练。
 smoke_samples: 16

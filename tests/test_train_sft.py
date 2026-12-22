@@ -3,9 +3,8 @@ from dataclasses import replace
 from pathlib import Path
 import unittest
 
-from datapilot.benchmark import DATA_VERSION, MODEL, REVISION, SEED
+from datapilot.benchmark import MODEL, REVISION, SEED, TRAIN_DATA_VERSION, training_tasks
 from datapilot.prompts import VERSION
-from datapilot.benchmark import training_tasks
 from datapilot.sft.train_sft import (OUTPUTS, Settings, expected_parameters, pad_batch, parse_args,
                                   prepare, select_samples, trainer_options)
 
@@ -27,7 +26,7 @@ class Tokenizer:
 class TrainingPlanTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cfg = Settings(MODEL, REVISION, DATA_VERSION, VERSION, SEED, ["q_proj", "v_proj"],
+        cls.cfg = Settings(MODEL, REVISION, TRAIN_DATA_VERSION, VERSION, SEED, ["q_proj", "v_proj"],
                            8, 16, 0.0, 1e-4, 1, 8, 1, 512, 16, 4)
         cls.tasks = training_tasks()
 
@@ -38,9 +37,10 @@ class TrainingPlanTests(unittest.TestCase):
         self.assertEqual(parse_args(["--train", "full"]).train, "full")
 
     def test_config_guards(self):
-        for patch in (dict(data_version="d2-v1"), dict(revision="old"), dict(smoke_samples=2),
-                      dict(rank=0), dict(gradient_accumulation=0), dict(learning_rate=float("nan")),
-                      dict(target_modules=["q_proj", "q_proj"]), dict(target_modules=["wrong"])):
+        for patch in (dict(data_version="d2-v2"), dict(data_version="d2-v1"), dict(revision="old"),
+                      dict(smoke_samples=2), dict(rank=0), dict(gradient_accumulation=0),
+                      dict(learning_rate=float("nan")), dict(target_modules=["q_proj", "q_proj"]),
+                      dict(target_modules=["wrong"])):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 replace(self.cfg, **patch)
 
@@ -82,6 +82,8 @@ class TrainingPlanTests(unittest.TestCase):
 
     def test_trainer_plan(self):
         self.assertNotEqual(OUTPUTS["smoke"], OUTPUTS["full"])
+        self.assertEqual(OUTPUTS["smoke"], Path("artifacts/sft-smoke-v2"))
+        self.assertEqual(OUTPUTS["full"], Path("artifacts/sft-v2"))
         opts = trainer_options(self.cfg, "full", Path("unused"))
         self.assertEqual(opts["num_train_epochs"], 1)
         self.assertTrue(opts["dataset_kwargs"]["skip_prepare_dataset"])

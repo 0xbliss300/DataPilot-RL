@@ -14,6 +14,7 @@
   <a href="#项目结构">项目结构</a> ·
   <a href="#工作原理">工作原理</a> ·
   <a href="#数据与基线">数据与基线</a> ·
+  <a href="#训练与评测命令">训练与评测命令</a> ·
   <a href="#开发路线">开发路线</a>
 </p>
 
@@ -87,6 +88,12 @@ python -X utf8 -m datapilot.dataset
 python -X utf8 -m unittest discover -s tests -v
 ```
 
+仅需升级训练集清单并保持 `dev.jsonl`、`test.jsonl`、`challenge.jsonl` 冻结不变时，可使用：
+
+```bash
+python -X utf8 -m datapilot.dataset --rebuild-train
+```
+
 [测试集](tests/)覆盖只读执行、空结果、重复行、金额精度、快照评分和数据划分。标准 SQL 的结果还会与[独立 Python 聚合结果](tests/test_dataset.py)核对。
 
 ## 项目结构
@@ -109,7 +116,8 @@ DataPilot-RL/
 │   ├── benchmark.py          # 校验清单摘要、预测版本、提示与解码设置
 │   ├── sft/                  # 监督微调
 │   │   ├── sft_data.py       # 训练集分词、监督标签和重复样本检查
-│   │   └── train_sft.py      # LoRA SFT 预检与显式训练入口
+│   │   ├── train_sft.py      # LoRA SFT 预检与显式训练入口
+│   │   └── eval_sft.py       # 重载全量适配器，生成并评测开发集 SQL
 │   ├── grpo/                 # 强化学习准备
 │   │   ├── preflight.py      # 按模板抽样并生成候选
 │   │   └── reward_audit.py   # 同批候选双评分与混合组统计
@@ -152,67 +160,118 @@ flowchart LR
 
 ## 数据与基线
 
-题库使用订单、订单明细、商品和退款四张表。退款只能追溯到订单，因此题库不要求把退款分摊到商品品类。各集合按模板和种子分开，共有 **82 个模板族、900 道 SQL 题、10 道澄清题、2,120 个快照实例**。
+题库使用订单、订单明细、商品和退款四张表。退款只能追溯到订单，因此题库不要求把退款分摊到商品品类。各集合按模板和种子分开，共有 **142 个模板族、1,620 道 SQL 题、10 道澄清题、3,560 个快照实例**。
 
-| 集合                                    |       规模 | 用途                                      |
-| --------------------------------------- | ---------: | ----------------------------------------- |
-| [训练集](data/manifests/train.jsonl)     |     480 道 | 40 个模板族，SFT 示范，其中 160 道标记为 GRPO 采样题 |
-| [开发集](data/manifests/dev.jsonl)       | 100 + 10 道 | 10 个模板族用于评测，10 道澄清题单独保留  |
-| [独立测试集](data/manifests/test.jsonl)  |     120 道 | 评估训练未见的 12 个模板族                |
-| [挑战集](data/manifests/challenge.jsonl) |     200 道 | 20 个关联与聚合陷阱模板族，每族 10 道，单独报告 |
+| 集合                                    |        规模 | 用途                                                               |
+| --------------------------------------- | ----------: | ------------------------------------------------------------------ |
+| [训练集](data/manifests/train.jsonl)     |    1,200 道 | 100 个模板族（原有 40 族 480 道含 160 道 GRPO 采样题 + 新增 60 族 720 道） |
+| [开发集](data/manifests/dev.jsonl)       | 100 + 10 道 | 10 个模板族用于评测，10 道澄清题单独保留                           |
+| [独立测试集](data/manifests/test.jsonl)  |      120 道 | 评估训练未见的 12 个模板族                                         |
+| [挑战集](data/manifests/challenge.jsonl) |      200 道 | 20 个关联与聚合陷阱模板族，每族 10 道，单独报告                    |
 
-### Qwen 开发集评测（d2-v2）
+Base 和 SFT 使用同一套 `d2-v2` 开发集；训练集已扩充至 `d2-v2-train1200`（1,200 条）。100 道开发集 SQL 题各用贪心解码生成一次，10 道澄清题单独保留。只有在单笔退款和拆分退款两份快照上都答对，才计为答对一题。评测最后一行显示 EX、答对题数、总题数和百分比，百分比保留两位小数。
 
-每题只生成一次 SQL，单笔退款和拆分退款两份快照都匹配才算答对。使用本地 Qwen 分词器时，运行 `python -X utf8 -m datapilot.sft.sft_data` 可检查训练标签与样本长度。
+## 训练与评测命令
 
-<details>
-<summary>在本地 CUDA 环境重新生成并评测 SQL</summary>
-
-以下命令适用于 Windows CMD。推理环境 `llm` 使用 PyTorch 2.9.0+cu130 和 Transformers 4.57.1。请按[实验配置](configs/study.yaml)中的模型版本准备权重、配置和分词器，放到 `artifacts/base/`。推理脚本会核对权重摘要。
+以下命令使用 Windows CMD，从仓库根目录运行。已有 Full 权重时，可直接跳到[评测 SFT](#评测-sft)，无需重新训练。
 
 ```cmd
-conda activate llm
-set PYTHONPATH=%CD%\src
-python -X utf8 -m datapilot.model --resume
 conda activate datapilot-rl
-python -X utf8 -m datapilot.evaluate
+set PYTHONPATH=%CD%\src
 ```
 
-推理结果保存在 `artifacts/base-outputs-d2-v2.jsonl`。加上 `--resume` 时先校验已完成的记录，再从下一题继续。默认不覆盖已有文件。重新评分时用 `--output` 指定尚不存在的文件。使用 `--workers 3` 可并发评测三道题。普通 CPU 回放无需 PyTorch，推理和训练数据检查需要 Transformers 和 PyYAML。
+按[实验配置](configs/study.yaml)将指定版本的 Qwen 权重、配置和分词器放入 `artifacts/base/`。生成 SQL 需要 CUDA，LoRA 训练需要单张支持 BF16 的显卡。
 
-</details>
+首次配置时，先安装与 CUDA 匹配的 PyTorch 2.9.0，再安装 [pyproject.toml](pyproject.toml) 的 `sft` 可选依赖。已有可用训练环境可跳过此步。
 
-## 训练前奖励预检
+```cmd
+python -m pip install -e ".[sft]"
+```
 
-从 20 个训练模板族各抽一题，每题采样 4 条 SQL，检查同组候选能否得到不同奖励。先在配置好本地权重和 src 路径的环境中生成候选，再用 CPU 评分。
+### 评测 Base
 
-```bash
+先生成预测，再用 CPU 并行评分。首次运行和中断后续跑都可以使用第一条命令。
+
+```cmd
+python -X utf8 -m datapilot.model --resume
+python -X utf8 -m datapilot.evaluate --workers 3
+```
+
+预测保存在 `artifacts/base-outputs-d2-v2.jsonl`。如果已经完成评分，用以下命令重新执行并核对已有结果，无需再次推理。
+
+```cmd
+python -X utf8 -m datapilot.evaluate --replay --workers 3
+```
+
+### 检查 SFT 数据和配置
+
+第一条命令检查训练标签、样本长度和重复样本。第二条核对基座权重、LoRA 目标层和分词边界。两条命令都不会启动训练。
+
+```cmd
+python -X utf8 -m datapilot.sft.sft_data
+python -X utf8 -m datapilot.sft.train_sft
+```
+
+### 设置训练轮数
+
+在 [configs/sft.yaml](configs/sft.yaml) 中修改对应字段，轮数须为正整数。以下示例将全量训练和试训都设为 4 轮。
+
+```yaml
+epochs: 4        # Full 全量训练
+smoke_epochs: 4  # Smoke 小样本试训
+```
+
+按单卡、微批大小 1、梯度累积 8 次计算，1,200 条数据每轮更新 150 次参数，4 轮共更新 600 次。训练结束时只保存最终适配器，不保存每轮的检查点。
+
+### 运行 SFT 试训和全量训练
+
+先用 16 条样本试训，检查 `artifacts/sft-smoke-v2/training.json` 中的损失和梯度范数。
+
+```cmd
+python -X utf8 -m datapilot.sft.train_sft --train smoke
+```
+
+确认试训正常后，用全部 1,200 条样本训练。两种模式都从原始基座开始，Full 不会接着 Smoke 的权重训练。
+
+```cmd
+python -X utf8 -m datapilot.sft.train_sft --train full
+```
+
+[训练脚本](src/datapilot/sft/train_sft.py)使用 TRL 和 PEFT，在 `q_proj`、`v_proj` 上训练 LoRA。输出目录包含适配器、分词器和 `training.json`，可查看实际轮数、更新步数、损失、耗时和峰值显存。
+
+**更换轮数重新训练前**，请先按实验版本归档原有输出。当前版本 Smoke 使用 `artifacts/sft-smoke-v2/`，Full 使用 `artifacts/sft-v2/`，原有的 `artifacts/sft-v1/` 基线输出会被完整保留。目录已存在时训练会停止。更换 Full 权重时，也要归档对应的开发集预测和评分文件，避免与新一轮评测冲突。
+
+### 评测 SFT
+
+首次运行时，脚本默认加载 `artifacts/base/` 和 `artifacts/sft-v2/`，生成 100 条预测并自动评分。
+
+```cmd
+python -X utf8 -m datapilot.sft.eval_sft
+```
+
+中断后继续，或对同一份完整预测重新评分，使用以下命令。如需复测原有 `sft-v1` 基线，可通过 `--adapter` 指定对应目录。
+
+```cmd
+python -X utf8 -m datapilot.sft.eval_sft --resume
+python -X utf8 -m datapilot.sft.eval_sft --adapter artifacts/sft-v1 --resume
+```
+
+续跑会核对适配器权重和配置摘要。预测保存在 `artifacts/<adapter>-dev-d2-v2.jsonl`（默认 `artifacts/sft-v2-dev-d2-v2.jsonl`）。更换权重后需重新生成预测。`--resume` 仅用于继续评测，不能恢复训练。
+
+### GRPO 奖励预检
+
+使用 Base 从 20 个训练模板族各抽一题，每题采样 4 条 SQL，再检查同组候选能否得到不同奖励。这一步只采样和评分，不更新模型参数。
+
+```cmd
 python -X utf8 -m datapilot.grpo.preflight
 python -X utf8 -m datapilot.grpo.reward_audit --workers 3
 ```
 
-## LoRA SFT
+已完成预检时，可以直接复核已有候选的评分。
 
-[训练入口](src/datapilot/sft/train_sft.py)使用 TRL SFTTrainer 和 PEFT，训练依赖单独列在 [pyproject.toml](pyproject.toml) 的 sft 可选组。使用已配置的 llm 环境，或在独立环境中准备与 CUDA 匹配的 PyTorch 2.9.0 后运行 `python -m pip install -e ".[sft]"`。本地基座及分词器放在 artifacts/base。
-
-以下 PowerShell 命令只做离线预检，不创建训练目录。
-
-```powershell
-conda activate llm
-$env:PYTHONPATH = "$PWD\src"
-python -X utf8 -m datapilot.sft.train_sft
+```cmd
+python -X utf8 -m datapilot.grpo.reward_audit --replay --workers 3
 ```
-
-默认校验冻结版本、权重摘要、目标层维度、分词结果和标签边界。480 条示范最长 292 个 token，[配置](configs/sft.yaml)上限为 512。超长会报错。提示与右侧填充的标签均为 -100，损失只覆盖 SQL 及结束标记。
-
-| 显式训练选项 | 样本与轮数 | 独立输出目录 |
-|---|---|---|
-| `--train smoke` | 固定种子抽取 16 个训练模板各一题，重复 4 轮 | artifacts/sft-smoke-v1 |
-| `--train full` | 480 条训练记录，1 轮 | artifacts/sft-v1 |
-
-两种模式分别从原始基座启动，要求单张支持 BF16 的 CUDA 显卡。使用 q_proj、v_proj，秩 8，alpha 16，学习率 0.0001，微批 1，累积 8 次。先检查小样本损失和梯度，再决定是否全量训练。已有输出目录会触发报错。
-
-训练成功后保存 LoRA 适配器、分词器和 training.json，记录题号、配置、损失、梯度范数、更新步数、耗时及峰值显存。
 
 ## 开发路线
 
@@ -225,9 +284,3 @@ python -X utf8 -m datapilot.sft.train_sft
 | 服务与应用    | 计划中 | 提供 SQL 生成服务，接入 DataPilot-Agent 并完成真实会话验证 |
 
 [实验配置](configs/study.yaml)预先约定了对照组、生成预算和检查点选择规则。后续实验将同时观察两件事：多快照能过滤多少碰巧答对的 SQL，以及更严格的判分会让多少组训练候选全部得零分。
-
-### 全量 SFT 开发集评测
-
-在 datapilot-rl 环境中，从仓库根目录执行 `python -X utf8 -m datapilot.sft.eval_sft`。需要本地基座 artifacts/base 和全量训练适配器 artifacts/sft-v1。沿用 Base 的提示和贪心解码，对 d2-v2 开发集 100 道 SQL 题各生成一次，再用双快照评分。添加 `--resume` 可校验权重与配置后继续生成或重新评分。
-
-Base 和 SFT 评测的最后一行均显示 EX 答对题数、总题数和百分比，百分比保留两位小数。

@@ -7,15 +7,19 @@ from ..benchmark import DATA_VERSION, check_study, read, sql_tasks
 from ..evaluate import evaluate, format_ex
 from ..model import generate_dev
 
+DEFAULT_ADAPTER = Path("artifacts/sft-v2")
+
 
 def main():
-    """每题一次生成。允许断点续跑，已有报告不覆盖。"""
+    """每题一次生成。支持通过 --adapter 独立评测不同训练版本，保留原始 sft-v1 基线。"""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adapter", type=Path, default=DEFAULT_ADAPTER,
+                        help="LoRA 适配器目录（默认 artifacts/sft-v2，可指定 artifacts/sft-v1 复测基线）")
     parser.add_argument("--resume", action="store_true", help="从已有预测继续或重新评分")
     args = parser.parse_args()
     check_study()
     tasks = sql_tasks("dev")
-    adapter = Path("artifacts/sft-v1")
+    adapter = args.adapter
     name = f"{adapter.name}-dev-{DATA_VERSION}.jsonl"
     raw = adapter.parent / name
     report = Path("reports") / name

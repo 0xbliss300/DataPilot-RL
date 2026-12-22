@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from datapilot.benchmark import check_predictions, identity, sql_tasks, training_tasks
+from datapilot.benchmark import (PREVIOUS_TRAIN_MANIFEST, check_predictions, identity,
+                                 sql_tasks, training_tasks)
 from datapilot.evaluate import evaluate, format_ex, score
 from datapilot.model import resume_index
 from datapilot.sft.sft_data import audit, encode_example
@@ -40,7 +41,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(len(self.dev), 100)
         self.assertEqual(len(sql_tasks("test")), 120)
         self.assertEqual(len(sql_tasks("challenge")), 200)
+        self.assertEqual(len(training_tasks()), 1200)
         self.assertEqual(len(training_tasks(grpo=True)), 160)
+        self.assertEqual(PREVIOUS_TRAIN_MANIFEST["samples"], 480)
         self.assertTrue(all(t["kind"] == "sql" for t in self.dev))
 
     def test_mixed_versions_and_order(self):
@@ -94,7 +97,8 @@ class BenchmarkTests(unittest.TestCase):
     def test_training_examples(self):
         tasks = training_tasks()
         stats = audit(tasks, Tokenizer())
-        self.assertEqual((stats["samples"], stats["distinct_pairs"]), (480, 472))
+        self.assertEqual((stats["samples"], stats["distinct_pairs"]), (1200, 1192))
+        self.assertEqual(stats["template_families"], 100)
         sample = encode_example(tasks[0], Tokenizer())
         self.assertEqual(sample["labels"][:4], [-100, -100, -100, ord("S")])
         self.assertEqual(sample["labels"][-1], 0)

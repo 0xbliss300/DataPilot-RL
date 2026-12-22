@@ -5,13 +5,14 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from ..benchmark import DATA_VERSION, MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED, check_study, training_tasks
+from ..benchmark import (MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED,
+                         TRAIN_DATA_VERSION, check_study, training_tasks)
 from ..dataset import digest
 from ..model import load_base
 from ..prompts import VERSION, prompt
 
-RAW = Path(f"artifacts/base-preflight-{DATA_VERSION}.jsonl")
-REPORT = Path(f"reports/base-preflight-{DATA_VERSION}.json")
+RAW = Path(f"artifacts/base-preflight-{TRAIN_DATA_VERSION}.jsonl")
+REPORT = Path(f"reports/base-preflight-{TRAIN_DATA_VERSION}.json")
 GROUPS = 20
 K = 4
 PARAMS = dict(do_sample=True, num_return_sequences=K, temperature=0.8,
@@ -30,7 +31,7 @@ def select_tasks():
 def metadata(task, group):
     """绑定训练清单、题号、提示与每组采样种子，供离线核验。"""
     return dict(id=task["id"], template=task["template"], model=MODEL, revision=REVISION,
-                data_version=DATA_VERSION, manifest_hash=MANIFESTS["train"],
+                data_version=TRAIN_DATA_VERSION, manifest_hash=MANIFESTS["train"],
                 prompt_version=VERSION, prompt_hash=digest(prompt(task["question"])),
                 selection_seed=SEED, group_seed=SEED + group, sampling=PARAMS)
 

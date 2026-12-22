@@ -1,13 +1,18 @@
 """Cross-check the SQL answers with independent Python aggregations."""
 from collections import Counter, defaultdict
+from contextlib import closing
 import json
 from pathlib import Path
 import re
+import sqlite3
 import unittest
 
-from datapilot.dataset import CATEGORIES, FAMILIES, digest, generate, params, records
+from datapilot.benchmark import MANIFESTS, PREVIOUS_TRAIN_MANIFEST
+from datapilot.dataset import (CATEGORIES, COLUMNS, EXTRA_TRAIN_CATEGORIES, EXTRA_TRAIN_SEED_BASE,
+                               FAMILIES, ORIGINAL_TRAIN_FAMILIES, digest, generate, params,
+                               populate, records)
 from datapilot.evaluate import score
-from datapilot.executor import _validate
+from datapilot.executor import _query, _validate
 from datapilot.prompts import prompt
 
 
@@ -25,6 +30,17 @@ def reference(task, tables):
     min_skus = args["k"]
     min_units = args["u"]
     top = args["top"]
+    v_lo = args["v_lo"]
+    v_hi = args["v_hi"]
+    r_lo = args["r_lo"]
+    c2 = args["c2"]
+    d_end = args["d_end"]
+    feb_end = args["feb_end"]
+    apr_start = args["apr_start"]
+    q_line = args["q_line"]
+    m_ord = args["m_ord"]
+    m_qty = args["m_qty"]
+    q_ord = args["q_ord"]
 
     products = dict(tables["products"])
     paid, dates = {}, {}
@@ -121,6 +137,199 @@ def reference(task, tables):
         case "top_net_orders":
             return sorted(((i, net[i]) for i in since), key=lambda x: (-x[1], x[0]))[:top]
 
+        # 新增训练集模板独立 Python 参考计算（60 族）
+        # 1. 单表查询与条件过滤（12）
+        case "orders_id_paid_gte":
+            return [(i, paid[i]) for i in paid if paid[i] >= price]
+        case "orders_window_paid_list":
+            return [(i, dates[i], paid[i]) for i in window if paid[i] >= v_lo]
+        case "orders_paid_open_range":
+            return [(i, paid[i]) for i in paid if v_lo < paid[i] < v_hi]
+        case "orders_distinct_days_paid_gt":
+            return [(d,) for d in {dates[i] for i in paid if paid[i] > price}]
+        case "orders_paid_lte_sorted":
+            return sorted(((i, paid[i]) for i in paid if paid[i] <= v_hi), key=lambda x: x[0])
+        case "orders_paid_lt_sum":
+            return [(sum(paid[i] for i in paid if paid[i] < price),)]
+        case "orders_since_paid_lt_cnt":
+            return [(sum(paid[i] < v_hi for i in since),)]
+        case "items_sku_qty_filter":
+            return [(i, prod, qty) for i, prod, qty in tables["order_items"]
+                    if prod >= p and qty >= q_line]
+        case "items_distinct_skus_qty":
+            return [(prod,) for prod in {prod for _, prod, qty in tables["order_items"]
+                                         if qty >= q_line}]
+        case "products_two_cats_sorted":
+            return sorted(((prod, c) for prod, c in products.items() if c in (cat, c2)),
+                          key=lambda x: x[0])
+        case "refunds_record_cnt_gte":
+            return [(sum(cents >= r_lo for _, cents in tables["refunds"]),)]
+        case "refunds_distinct_orders_gte":
+            return [(oid,) for oid in {oid for oid, cents in tables["refunds"] if cents >= r_lo}]
+
+        # 2. 单表与多表查询对照（8）
+        case "contrast_paid_gte_since":
+            return [(i, paid[i]) for i in since if paid[i] >= v_lo]
+        case "contrast_net_gte_since":
+            return [(i, net[i]) for i in since if net[i] >= v_lo]
+        case "contrast_paid_has_refund":
+            return [(i, paid[i]) for i in paid if paid[i] >= v_lo and times[i] > 0]
+        case "contrast_paid_no_refund":
+            return [(i, paid[i]) for i in paid if paid[i] >= v_lo and times[i] == 0]
+        case "contrast_with_sku_cnt":
+            return [(sum(p in skus[i] for i in since),)]
+        case "contrast_without_sku_cnt":
+            return [(sum(p not in skus[i] for i in since),)]
+        case "contrast_sku_with_refund":
+            return [(i,) for i in containing if times[i] > 0]
+        case "contrast_sku_no_refund":
+            return [(i,) for i in containing if times[i] == 0]
+
+        # 3. 多表 JOIN 与字段归属（10）
+        case "join_cat_sku_qty_all":
+            counter = Counter()
+            for i in paid:
+                for prod, qty in skus[i].items():
+                    if products[prod] == cat:
+                        counter[prod] += qty
+            return list(counter.items())
+        case "join_cat_sku_qty_since":
+            counter = Counter()
+            for i in since:
+                for prod, qty in skus[i].items():
+                    if products[prod] == cat:
+                        counter[prod] += qty
+            return list(counter.items())
+        case "join_sku_daily_qty":
+            counter = Counter()
+            for i in since:
+                if p in skus[i]:
+                    counter[dates[i]] += skus[i][p]
+            return list(counter.items())
+        case "join_cat_window_qty":
+            return [(sum(qty for i in window for prod, qty in skus[i].items()
+                         if products[prod] == cat),)]
+        case "join_daily_distinct_cats":
+            groups = defaultdict(set)
+            for i in since:
+                for prod in skus[i]:
+                    groups[dates[i]].add(products[prod])
+            return [(d, len(cats)) for d, cats in groups.items()]
+        case "join_order_refund_records":
+            return [(oid, dates[oid], cents) for oid, cents in tables["refunds"]
+                    if dates[oid] >= start and cents >= r_lo]
+        case "join_order_agg_refund_list":
+            return [(i, refunded[i]) for i in since]
+        case "join_order_agg_items_list":
+            return [(i, paid[i], units[i]) for i in since if units[i] > 0]
+        case "join_order_agg_items_paid_sum":
+            return [(sum(paid[i] for i in since if units[i] >= q_ord),)]
+        case "join_sku_paid_order_detail":
+            return [(i, dates[i], skus[i][p]) for i in containing if paid[i] >= v_lo]
+
+        # 4. GROUP BY 与聚合函数（8）
+        case "agg_daily_gross_since":
+            return group(since, dates, paid)
+        case "agg_daily_min_max_paid":
+            groups = defaultdict(list)
+            for i in since:
+                groups[dates[i]].append(paid[i])
+            return [(d, min(vs), max(vs)) for d, vs in groups.items()]
+        case "agg_sku_order_cnt_since":
+            groups = defaultdict(set)
+            for i in since:
+                for prod in skus[i]:
+                    groups[prod].add(i)
+            return [(prod, len(ords)) for prod, ords in groups.items()]
+        case "agg_order_sku_and_qty":
+            return [(i, len(skus[i]), units[i]) for i in since if skus[i]]
+        case "agg_daily_refund_events_orders":
+            ev = Counter()
+            ords = defaultdict(set)
+            for oid, _ in tables["refunds"]:
+                if dates[oid] >= start:
+                    ev[dates[oid]] += 1
+                    ords[dates[oid]].add(oid)
+            return [(d, ev[d], len(ords[d])) for d in ev]
+        case "agg_cat_orders_and_qty":
+            ords = defaultdict(set)
+            qtys = Counter()
+            for i in since:
+                for prod, qty in skus[i].items():
+                    c = products[prod]
+                    ords[c].add(i)
+                    qtys[c] += qty
+            return [(c, len(ords[c]), qtys[c]) for c in qtys]
+        case "agg_refund_sum_by_order_since":
+            return [(i, refunded[i]) for i in since if times[i] > 0]
+        case "agg_daily_avg_paid":
+            return group(since, dates, paid, lambda a: sum(a) / len(a))
+
+        # 5. 日期范围与时间边界（6）
+        case "date_before_excl_cnt":
+            return [(sum(dates[i] < d_end for i in paid),)]
+        case "date_on_or_before_gross":
+            return [(sum(paid[i] for i in paid if dates[i] <= d_end),)]
+        case "date_after_excl_orders":
+            return [(i, dates[i]) for i in paid if dates[i] > start]
+        case "date_cross_feb_mar_units":
+            return group([i for i in paid if "2025-02-28" <= dates[i] <= feb_end], dates, units)
+        case "date_cross_mar_apr_gross":
+            return group([i for i in paid if apr_start <= dates[i] <= "2025-04-01"], dates, paid)
+        case "date_march_start_paid_cnt":
+            return [(sum("2025-03-01" <= dates[i] <= d_end and paid[i] >= v_lo for i in paid),)]
+
+        # 6. ORDER BY 与 Top-K（5）
+        case "topk_days_by_orders":
+            return sorted(group(since, dates, {i: 1 for i in paid}),
+                          key=lambda x: (-x[1], x[0]))[:top]
+        case "topk_orders_by_skus":
+            return sorted(((i, len(skus[i])) for i in since if skus[i]),
+                          key=lambda x: (-x[1], x[0]))[:top]
+        case "topk_cats_by_qty":
+            return sorted(items(since, products.get), key=lambda x: (-x[1], x[0]))[:top]
+        case "bottomk_paid_orders":
+            return sorted(((i, paid[i]) for i in since), key=lambda x: (x[1], x[0]))[:top]
+        case "topk_days_by_gross":
+            return sorted(group(since, dates, paid), key=lambda x: (-x[1], x[0]))[:top]
+
+        # 7. 退款、净额与重复计数（6）
+        case "net_order_list_since":
+            return [(i, paid[i], net[i]) for i in since]
+        case "net_paid_and_refund_totals":
+            return [(sum(paid[i] for i in paid if paid[i] >= v_lo),
+                     sum(refunded[i] for i in paid if paid[i] >= v_lo))]
+        case "net_daily_gross_and_net":
+            gross_g, net_g = defaultdict(int), defaultdict(int)
+            for i in since:
+                gross_g[dates[i]] += paid[i]
+                net_g[dates[i]] += net[i]
+            return [(d, gross_g[d], net_g[d]) for d in gross_g]
+        case "net_orders_between_cnt":
+            return [(sum(v_lo <= net[i] <= v_hi for i in paid),)]
+        case "net_daily_paid_and_units":
+            paid_g, qty_g = defaultdict(int), defaultdict(int)
+            for i in since:
+                if units[i] > 0:
+                    paid_g[dates[i]] += paid[i]
+                    qty_g[dates[i]] += units[i]
+            return [(d, paid_g[d], qty_g[d]) for d in paid_g]
+        case "net_sum_paid_gte":
+            return [(sum(net[i] for i in paid if paid[i] >= v_lo),)]
+
+        # 8. 子查询、HAVING 与复杂组合（5）
+        case "subq_days_having_orders":
+            return [(d, cnt) for d, cnt in group(since, dates, {i: 1 for i in paid})
+                    if cnt >= m_ord]
+        case "subq_cats_having_qty":
+            return [(c, qty) for c, qty in items(since, products.get) if qty >= m_qty]
+        case "subq_in_cat_orders_list":
+            return [(i, paid[i]) for i in since if i in cat_orders]
+        case "subq_not_exists_cat_cnt":
+            return [(sum(i not in cat_orders for i in since),)]
+        case "subq_units_and_refund_cnt":
+            return [(sum(units[i] >= q_ord and refunded[i] >= r_lo for i in paid),)]
+
         # dev (10)
         case "single": return [(i, dates[i]) for i in paid if paid[i] < price]
         case "aggregate": return [(d, v) for d, v in group(paid, dates, paid) if v > price]
@@ -198,14 +407,16 @@ class DatasetTests(unittest.TestCase):
         all_template_q = set()
         cat_re = f"[{CATEGORIES[0]}-{CATEGORIES[-1]}]|\\d+"
 
-        for split, n in zip(FAMILIES, (480, 110, 120, 200), strict=True):
+        for split, n in zip(FAMILIES, (1200, 110, 120, 200), strict=True):
             tasks = list(generate(split))
             frozen = Path(__file__).resolve().parents[1] / "data/manifests" / (split + ".jsonl")
             self.assertEqual(tasks, [json.loads(s) for s in frozen.read_text(encoding="utf8").splitlines()])
+            self.assertEqual(digest(tasks), MANIFESTS[split])
             self.assertEqual(len(tasks), n)
             self.assertEqual(sum(bool(t.get("grpo")) for t in tasks), 160 if split == "train" else 0)
             keys = set()
-            by_template = {}
+            by_template_sql = {}
+            by_template_qs = defaultdict(set)
             for t in tasks:
                 self.assertNotIn(t["id"], seen_ids)
                 seen_ids.add(t["id"])
@@ -216,7 +427,8 @@ class DatasetTests(unittest.TestCase):
                 self.assertIsNone(_validate(t["gold_sql"]), t["id"])
                 norm_sql = re.sub(r"'[^']*'|\d+", "?", t["gold_sql"])
                 norm_q = re.sub(cat_re, "?", t["question"])
-                by_template.setdefault(t["template"], (norm_sql, norm_q))
+                by_template_sql.setdefault(t["template"], norm_sql)
+                by_template_qs[t["template"]].add(norm_q)
                 keys.update([t["db_family"], t["template"], t["seed"], norm_sql, norm_q])
                 self.assertTrue(keys.isdisjoint(seen), keys & seen)
                 text = prompt(t["question"])
@@ -227,12 +439,59 @@ class DatasetTests(unittest.TestCase):
                     ref_rows = reference(t, data)
                     expected = ref_rows if t.get("ordered") else sorted(ref_rows)
                     self.assertEqual(digest(expected), s["result_hash"], (t["id"], s["variant"]))
-            for tmpl, (norm_sql, norm_q) in by_template.items():
+            for tmpl, norm_sql in by_template_sql.items():
                 self.assertNotIn(norm_sql, all_template_sql, f"Duplicate canonical SQL: {tmpl}")
-                self.assertNotIn(norm_q, all_template_q, f"Duplicate canonical question: {tmpl}")
                 all_template_sql.add(norm_sql)
-                all_template_q.add(norm_q)
+                for norm_q in by_template_qs[tmpl]:
+                    self.assertNotIn(norm_q, all_template_q, f"Duplicate canonical question: {tmpl}")
+                    all_template_q.add(norm_q)
             seen.update(keys)
+
+    def test_train_expansion_integrity(self):
+        """校验训练集 1200 条完整保留原 480 条、无新增重复、分类配额准确且双快照均可安全执行。"""
+        train = list(generate("train"))
+        self.assertEqual(len(FAMILIES["train"]), 100)
+        self.assertEqual(len(train), 1200)
+        # 前 480 条必须与扩充前的冻结摘要完全一致，确保顺序、种子、题号和 GRPO 标记无漂移。
+        self.assertEqual(digest(train[:480]), PREVIOUS_TRAIN_MANIFEST["sha256"])
+        self.assertEqual(sum(t["grpo"] for t in train[:480]), 160)
+        self.assertTrue(all(not t["grpo"] for t in train[480:]))
+        self.assertTrue(all(EXTRA_TRAIN_SEED_BASE <= t["seed"] <= 99999 for t in train[480:]))
+
+        # 核对新增 60 个模板族的类别数量与多问法要求（每族至少 3 种等价中文表达）。
+        expected_counts = {
+            "单表查询与条件过滤": 12,
+            "单表与多表查询对照": 8,
+            "多表 JOIN 与字段归属": 10,
+            "GROUP BY 与聚合函数": 8,
+            "日期范围与时间边界": 6,
+            "ORDER BY 与 Top-K": 5,
+            "退款、净额与重复计数": 6,
+            "子查询、HAVING 与复杂组合": 5,
+        }
+        self.assertEqual({k: len(v) for k, v in EXTRA_TRAIN_CATEGORIES.items()}, expected_counts)
+        extra_families = FAMILIES["train"][ORIGINAL_TRAIN_FAMILIES:]
+        self.assertEqual([f[0] for f in extra_families],
+                         [k for ks in EXTRA_TRAIN_CATEGORIES.values() for k in ks])
+        for key, question, *_ in extra_families:
+            self.assertIsInstance(question, tuple, key)
+            self.assertGreaterEqual(len(set(question)), 3, key)
+
+        # 新增 720 条无重复问答对，且所有 2400 次快照在只读权限限制下均正确执行且不截断。
+        new_pairs = {(t["question"], t["gold_sql"]) for t in train[480:]}
+        self.assertEqual(len(new_pairs), 720)
+        perms = {k.lower(): sorted({c.lower() for c in cols}) for k, cols in COLUMNS.items()}
+        for t in train:
+            for snap in t["snapshots"]:
+                tables = records("train", t["seed"], snap["variant"])
+                with closing(sqlite3.connect(":memory:")) as db:
+                    populate(db, tables)
+                    res = _query(db, t["gold_sql"], 100, 2000, 1048576, perms)
+                self.assertEqual(res.status, "ok", (t["id"], snap["variant"], res.error_code))
+                self.assertFalse(res.truncated, (t["id"], snap["variant"]))
+                for col in t["cents"]:
+                    for row in res.rows:
+                        self.assertTrue(row[col] is None or type(row[col]) is int, (t["id"], col, row))
 
     def test_score(self):
         dev_tasks = [t for t in generate("dev") if t["kind"] == "sql"]

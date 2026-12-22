@@ -1,7 +1,8 @@
 version: d2-v2
+train_version: d2-v2-train1200
 model: Qwen/Qwen2.5-Coder-1.5B-Instruct
 seeds: {data: 42, training: 42, random_probe: 42, bootstrap: 42}
-splits: {train: 480, grpo_subset: 160, dev_sql: 100, dev_clarify: 10, test: 120, challenge: 200}
+splits: {train: 1200, grpo_subset: 160, dev_sql: 100, dev_clarify: 10, test: 120, challenge: 200}
 metrics:
   C_minus_G: paired_first_attempt_all_snapshot_EX_on_test
   I_minus_H: paired_final_all_snapshot_EX_on_test

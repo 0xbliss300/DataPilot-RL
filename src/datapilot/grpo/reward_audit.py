@@ -4,7 +4,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 
-from ..benchmark import read, training_tasks
+from ..benchmark import MANIFESTS, TRAIN_DATA_VERSION, read, training_tasks
 from ..evaluate import score
 from .preflight import K, RAW, REPORT, metadata, select_tasks
 
@@ -55,7 +55,8 @@ def audit(groups, workers):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         graded = list(pool.map(grade, tasks, groups))
     pairs = Counter((t["question"], t["gold_sql"]) for t in training_tasks())
-    weights = dict(samples=sum(pairs.values()), distinct=len(pairs),
+    weights = dict(data_version=TRAIN_DATA_VERSION, manifest_hash=MANIFESTS["train"],
+                   samples=sum(pairs.values()), distinct=len(pairs),
                    repeats=[dict(question=q, count=n) for (q, sql), n in pairs.items() if n > 1])
     return dict(summary=group_stats(graded), groups=graded, controls=diagnose(), sft=weights)
 

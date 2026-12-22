@@ -9,13 +9,15 @@ import platform
 from random import Random
 from time import perf_counter
 
-from ..benchmark import DATA_VERSION, MANIFESTS, MODEL, REVISION, SEED, check_study, training_tasks
+from ..benchmark import (MANIFESTS, MODEL, PREVIOUS_TRAIN_MANIFEST, REVISION, SEED,
+                         TRAIN_DATA_VERSION, check_study, training_tasks)
 from ..model import verify_weights
 from ..prompts import VERSION
 from .sft_data import encode_example
 
 BASE = Path("artifacts/base")
-OUTPUTS = {"smoke": Path("artifacts/sft-smoke-v1"), "full": Path("artifacts/sft-v1")}
+# 新版 1200 条训练集使用独立输出目录，保留已有 artifacts/sft-v1 基线权重与日志。
+OUTPUTS = {"smoke": Path("artifacts/sft-smoke-v2"), "full": Path("artifacts/sft-v2")}
 
 
 @dataclass(frozen=True)
@@ -41,7 +43,7 @@ class Settings:
 
     def __post_init__(self):
         if (self.model, self.revision, self.data_version, self.prompt_version, self.seed) != (
-                MODEL, REVISION, DATA_VERSION, VERSION, SEED):
+                MODEL, REVISION, TRAIN_DATA_VERSION, VERSION, SEED):
             raise ValueError("SFT 配置与冻结的基座、题库、提示或种子不一致")
         for n in (self.rank, self.alpha, self.micro_batch, self.gradient_accumulation,
                   self.epochs, self.max_length, self.smoke_epochs, self.smoke_samples):
@@ -174,7 +176,10 @@ def train(cfg, mode, tokenizer, samples, summary, expected):
     if not any(not torch.equal(before[n], p.detach().cpu()) for n, p in params.items()):
         raise RuntimeError("适配器未更新")
     metadata = dict(**summary, mode=mode, config=asdict(cfg), options=options,
-                    train_manifest=MANIFESTS["train"], trainable_parameters=expected,
+                    train_data_version=TRAIN_DATA_VERSION,
+                    train_manifest=MANIFESTS["train"],
+                    previous_train_manifest=PREVIOUS_TRAIN_MANIFEST,
+                    trainable_parameters=expected,
                     steps=result.global_step, loss=result.training_loss, history=history,
                     elapsed_seconds=elapsed, peak_allocated_bytes=torch.cuda.max_memory_allocated(),
                     gpu=torch.cuda.get_device_name(), python=platform.python_version(),

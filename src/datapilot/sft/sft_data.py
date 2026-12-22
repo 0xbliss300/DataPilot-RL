@@ -3,7 +3,7 @@ from collections import Counter
 from pathlib import Path
 import json
 
-from ..benchmark import DATA_VERSION, MAX_NEW_TOKENS, check_study, training_tasks
+from ..benchmark import DATA_VERSION, MANIFESTS, MAX_NEW_TOKENS, TRAIN_DATA_VERSION, check_study, training_tasks
 from ..prompts import VERSION, prompt
 
 
@@ -45,7 +45,9 @@ def audit(tasks, tokenizer):
         sample = encode_example(task, tokenizer)
         lengths.append(len(sample["input_ids"]))
         targets.append(sum(label != -100 for label in sample["labels"]))
-    return dict(data_version=DATA_VERSION, prompt_version=VERSION, samples=len(tasks),
+    return dict(data_version=TRAIN_DATA_VERSION, eval_data_version=DATA_VERSION,
+                train_manifest=MANIFESTS["train"], prompt_version=VERSION, samples=len(tasks),
+                template_families=len({t["template"] for t in tasks}),
                 distinct_pairs=len(pairs), repeated={q: n for q, n in pairs.items() if n > 1},
                 grpo=sum(t["grpo"] for t in tasks), max_sequence_tokens=max(lengths),
                 max_answer_tokens=max(targets), over_generation_budget=sum(
