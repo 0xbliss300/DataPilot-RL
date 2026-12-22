@@ -249,5 +249,7 @@ if __name__ == "__main__":
         path = root / (split + ".jsonl")
         if not rebuild and path.exists() and path.read_text(encoding="utf8") != content:
             raise ValueError(f"Frozen manifest differs: {path}")
-        path.write_text(content, encoding="utf8", newline="\n")
+        # 默认核对已有清单时不触碰文件，防止校验过程中改写原始数据。
+        if rebuild or not path.exists():
+            path.write_text(content, encoding="utf8", newline="\n")
         print(split, Counter(row["kind"] for row in tasks), digest(tasks))

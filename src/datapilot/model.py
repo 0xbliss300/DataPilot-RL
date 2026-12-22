@@ -1,43 +1,80 @@
-"""Generate once per dev SQL question, without access to answer fields in messages."""
+"""在本地 CUDA 上生成冻结开发集的 Base 预测，支持显式断点续跑。"""
+import argparse
+import hashlib
 import json
 from pathlib import Path
-import torch
-from transformers import AutoTokenizer, AutoModelForCausalLM
-from .prompts import prompt, VERSION
+import platform
 from time import perf_counter
-import hashlib
 
-REVISION = "2e1fd397ee46e1388853d2af2c993145b0f1098a"
+from .benchmark import (MAX_NEW_TOKENS, PREDICTIONS, REVISION, SEED,
+                        check_predictions, check_study, identity, sql_tasks)
+from .prompts import prompt
 
 
-def main():
+def resume_index(path, tasks, resume):
+    """返回下一题的索引。禁止覆盖旧记录或向残缺 JSONL 追加。"""
+    if not path.exists():
+        return 0
+    if not resume:
+        raise FileExistsError(f"{path} 已存在，继续生成请使用 --resume")
+    content = path.read_bytes()
+    rows = [json.loads(line) for line in content.splitlines()]
+    check_predictions(tasks, rows, partial=True)
+    if rows and not content.endswith(b"\n"):
+        raise ValueError("预测文件末尾缺少换行，请先检查最后一条记录")
+    return len(rows)
+
+
+def load_base():
+    """校验并加载本地 FP16 基座，返回分词器、模型、运行环境和结束标记。"""
+    import torch
+    import transformers
+
     path = Path("artifacts/base")
     with (path / "model.safetensors").open("rb") as weights:
         if hashlib.file_digest(weights, "sha256").hexdigest() != (
                 "c1b9b30e907950516ba3c646bdf570d8084c25a6410a0cdca80cf04b11bc13a8"):
             raise ValueError("Unexpected weights for " + REVISION)
-    tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
-    model = AutoModelForCausalLM.from_pretrained(
+    torch.manual_seed(SEED)
+    tokenizer = transformers.AutoTokenizer.from_pretrained(path, local_files_only=True)
+    model = transformers.AutoModelForCausalLM.from_pretrained(
         path, local_files_only=True, dtype=torch.float16).to("cuda").eval()
-    tasks = [json.loads(line) for line in Path("data/manifests/dev.jsonl").read_text(
-        encoding="utf8").splitlines()]
-    with Path("artifacts/base-outputs.jsonl").open("x", encoding="utf8") as out:
-        for task in tasks:
-            if task["kind"] != "sql":
-                continue
-            messages = [{"role":"user", "content":prompt(task["question"])}]
+    env = dict(python=platform.python_version(), torch=torch.__version__,
+               transformers=transformers.__version__, gpu=torch.cuda.get_device_name(), dtype="fp16")
+    eos = model.generation_config.eos_token_id
+    stop_ids = {eos} if isinstance(eos, int) else set(eos)
+    return tokenizer, model, env, stop_ids
+
+
+def main():
+    """从仓库根目录执行。每题只生成一次，耗时按毫秒记录。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume", action="store_true", help="核对已有记录后从下一题继续")
+    args = parser.parse_args()
+    check_study()
+    tasks = sql_tasks("dev")
+    start_at = resume_index(PREDICTIONS, tasks, args.resume)
+    if start_at == len(tasks):
+        print(f"已有完整预测，共 {start_at} 题")
+        return
+
+    import torch
+    tokenizer, model, env, stop_ids = load_base()
+    mode = "a" if args.resume and PREDICTIONS.exists() else "x"
+    with PREDICTIONS.open(mode, encoding="utf8") as out:
+        for task in tasks[start_at:]:
+            # 只将业务问题送进提示构造器，标准 SQL 和快照摘要保留在离线侧。
+            messages = [{"role": "user", "content": prompt(task["question"])}]
             inputs = tokenizer.apply_chat_template(messages, add_generation_prompt=True,
                                                     return_tensors="pt", return_dict=True).to("cuda")
             start = perf_counter()
             with torch.inference_mode():
-                result = model.generate(**inputs, max_new_tokens=256, do_sample=False)
+                result = model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False)
             tokens = result[0, inputs.input_ids.shape[1]:]
             text = tokenizer.decode(tokens, skip_special_tokens=True).strip()
-            row = dict(id=task["id"], model="Qwen/Qwen2.5-Coder-1.5B-Instruct",
-                       revision=REVISION, prompt_version=VERSION, input_tokens=inputs.input_ids.shape[1],
+            row = dict(**identity(task), environment=env, input_tokens=inputs.input_ids.shape[1],
                        elapsed_ms=round((perf_counter()-start)*1000, 2),
-                       tokens=len(tokens), complete=int(tokens[-1]) in model.generation_config.eos_token_id,
-                       raw=text)
+                       tokens=len(tokens), complete=int(tokens[-1]) in stop_ids, raw=text)
             print(json.dumps(row, ensure_ascii=False), file=out, flush=True)
             print(task["id"], len(tokens), flush=True)
 

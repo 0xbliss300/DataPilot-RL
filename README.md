@@ -105,6 +105,10 @@ DataPilot-RL/
 │       └── challenge.jsonl   # 关联与聚合挑战集
 ├── src/datapilot/
 │   ├── dataset.py            # 生成题目、重建 SQLite 快照
+│   ├── benchmark.py          # 校验清单摘要、预测版本、提示与解码设置
+│   ├── sft_data.py           # 训练集分词、监督标签和重复样本检查
+│   ├── preflight.py          # 训练侧分模板抽样与候选生成
+│   ├── reward_audit.py       # 同批候选双评分与混合组统计
 │   ├── prompts.py            # 组织问题、表结构和业务口径
 │   ├── model.py              # 加载本地 Qwen 权重，逐题生成 SQL
 │   ├── executor.py           # 检查查询并限制 SQLite 执行权限与资源
@@ -114,7 +118,8 @@ DataPilot-RL/
 ├── tests/                    # 单元测试、回归测试与数据核对
 ├── reports/
 │   ├── d1-results.json       # 固定查询的逐快照结果
-│   ├── base-dev.jsonl        # 模型原始输出、执行状态与逐题得分
+│   ├── base-dev.jsonl        # 保留 d2-v1 历史基线
+│   ├── base-dev-d2-v2.jsonl  # 当前开发集原始 SQL 与双快照判分
 │   └── d2.md                 # 基线环境、失败分析与实验范围
 ├── artifacts/                # 本地模型和推理输出，Git 忽略
 ├── pyproject.toml            # Python 包与评测依赖
@@ -157,9 +162,15 @@ flowchart LR
 | [独立测试集](data/manifests/test.jsonl)  |     120 道 | 评估训练未见的 12 个模板族                |
 | [挑战集](data/manifests/challenge.jsonl) |     200 道 | 20 个关联与聚合陷阱模板族，每族 10 道，单独报告 |
 
+### Qwen 开发集结果（d2-v2）
+
+**首次双快照 EX 为 13/100。** 只看单笔退款快照有 23 题通过，另 10 题在多笔退款时把单笔金额和整单累计金额混淆。这 10 题来自同一模板。[实验报告](reports/d2-v2.md)列出各模板成绩和适用范围，[逐题记录](reports/base-dev-d2-v2.jsonl)保留原始 SQL。
+
+在 datapilot-rl 环境运行 `python -X utf8 -m datapilot.evaluate --replay`，可从逐题记录重新执行并核对结果，无需下载模型。使用本地 Qwen 分词器时，在下方配置好的 llm 环境运行 `python -X utf8 -m datapilot.sft_data`，可检查训练标签与样本长度。480 条示范中有 472 对不同问答，原始样本频次已保留。
+
 ### Qwen 开发集结果（d2-v1 历史基线）
 
-[Qwen2.5-Coder-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct) 在早期 `d2-v1` 开发集（25 道 SQL 题）上每题只生成一次，不进行错误修复。单笔退款和拆分退款两份快照都匹配才算答对。首次执行准确率（EX）为 **5/25，即 20%**。扩充至 `d2-v2`（100 道开发 SQL 题）后，可重新运行本地推理脚本刷新开发集基线。
+[Qwen2.5-Coder-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct) 在早期 `d2-v1` 开发集（25 道 SQL 题）上每题只生成一次，不进行错误修复。单笔退款和拆分退款两份快照都匹配才算答对。首次执行准确率（EX）为 **5/25，即 20%**。两版题目和模板分布不同，不能用分数差衡量模型提升。
 
 | 题型     | 通过 | 逐题复核发现                                   |
 | -------- | ---: | ---------------------------------------------- |
@@ -172,10 +183,10 @@ flowchart LR
 这 25 道题来自 5 个模板族，共用一套表结构。成绩仅反映本项目的合成开发集，跨库表现尚未评估。[逐题输出](reports/base-dev.jsonl)保留了原始 SQL、生成耗时、Token 数量及每份快照的判分结果。
 
 <details>
-<summary>从逐题报告重算 EX，无需模型</summary>
+<summary>从 d2-v2 逐题报告重算 EX，无需模型</summary>
 
 ```bash
-python -X utf8 -c "import json,pathlib; rows=[json.loads(s) for s in pathlib.Path('reports/base-dev.jsonl').read_text(encoding='utf8').splitlines()]; print(sum(r['ex'] for r in rows)/len(rows))"
+python -X utf8 -c "import json,pathlib; rows=[json.loads(s) for s in pathlib.Path('reports/base-dev-d2-v2.jsonl').read_text(encoding='utf8').splitlines()]; print(sum(r['ex'] for r in rows)/len(rows))"
 ```
 
 </details>
@@ -188,14 +199,26 @@ python -X utf8 -c "import json,pathlib; rows=[json.loads(s) for s in pathlib.Pat
 ```cmd
 conda activate llm
 set PYTHONPATH=%CD%\src
-python -X utf8 -m datapilot.model
+python -X utf8 -m datapilot.model --resume
 conda activate datapilot-rl
-python -X utf8 -m datapilot.evaluate
+python -X utf8 -m datapilot.evaluate --output reports/local-dev.jsonl
 ```
 
-推理脚本只新建 `artifacts/base-outputs.jsonl`。已有该文件时，直接执行最后两行即可重新评分。评测会更新 `reports/base-dev.jsonl`，如需保留旧报告，请先另存一份。
+推理结果保存在 `artifacts/base-outputs-d2-v2.jsonl`。加上 `--resume` 时先校验已完成的记录，再从下一题继续。默认不覆盖已有预测或报告。重新评分时用 `--output` 指定尚不存在的文件。使用 `--workers 3` 可并发评测三道题。普通 CPU 回放无需 PyTorch，推理和训练数据检查需要 Transformers 和 PyYAML。
 
 </details>
+
+## 训练前奖励预检
+
+Base 在 20 个训练模板族各抽一题，每题采样 4 条 SQL。双快照判分后，10 组有正负奖励，10 组全错。[预检报告](reports/p0-d2-v2.md)包含 4 条分歧、5 组控制反例及重复样本权重分析。此实验只做离线评分。
+
+在仓库根目录用 datapilot-rl 环境复核已保存的 80 条候选，无需 GPU。
+
+```bash
+python -X utf8 -m datapilot.reward_audit --replay --workers 3
+```
+
+如需从头生成，使用已配置本地权重和 src 路径的 llm 环境执行 `python -X utf8 -m datapilot.preflight`。原始输出写入 artifacts/base-preflight-d2-v2.jsonl。切回 datapilot-rl 后执行 `python -X utf8 -m datapilot.reward_audit --workers 3` 生成报告。两个入口均拒绝覆盖已有文件，独立复现实验请使用单独的工作副本并保留原始报告。
 
 ## 开发路线
 

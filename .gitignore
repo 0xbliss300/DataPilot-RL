@@ -52,6 +52,7 @@ pytorch_model*.bin
 /reports/*.txt
 /reports/*.jsonl
 !/reports/base-dev.jsonl
+!/reports/base-dev-d2-v2.jsonl
 
 # 编辑器和操作系统生成的本地文件
 .idea/
