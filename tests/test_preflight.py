@@ -3,8 +3,8 @@ from collections import Counter
 from unittest import TestCase
 
 from data.fixtures.controlled import cases, diagnose
-from datapilot.preflight import K, metadata, select_tasks
-from datapilot.reward_audit import grade, group_stats, validate
+from datapilot.grpo.preflight import K, metadata, select_tasks
+from datapilot.grpo.reward_audit import grade, group_stats, validate
 
 
 class PreflightTests(TestCase):

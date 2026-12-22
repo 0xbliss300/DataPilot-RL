@@ -4,10 +4,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 
-from .benchmark import read
-from .evaluate import score
+from ..benchmark import read, training_tasks
+from ..evaluate import score
 from .preflight import K, RAW, REPORT, metadata, select_tasks
-from .sft_data import training_tasks
 
 
 def validate(tasks, groups):

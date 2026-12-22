@@ -4,10 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from datapilot.benchmark import check_predictions, identity, sql_tasks
+from datapilot.benchmark import check_predictions, identity, sql_tasks, training_tasks
 from datapilot.evaluate import evaluate, score
 from datapilot.model import resume_index
-from datapilot.sft_data import audit, encode_example, training_tasks
+from datapilot.sft.sft_data import audit, encode_example
 
 
 class Tokenizer:

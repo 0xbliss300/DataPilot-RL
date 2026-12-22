@@ -25,16 +25,21 @@ def resume_index(path, tasks, resume):
     return len(rows)
 
 
+def verify_weights(path):
+    """检查本地权重与冻结基座一致，摘要不符时拒绝加载。"""
+    with (path / "model.safetensors").open("rb") as weights:
+        if hashlib.file_digest(weights, "sha256").hexdigest() != (
+                "c1b9b30e907950516ba3c646bdf570d8084c25a6410a0cdca80cf04b11bc13a8"):
+            raise ValueError("Unexpected weights for " + REVISION)
+
+
 def load_base():
     """校验并加载本地 FP16 基座，返回分词器、模型、运行环境和结束标记。"""
     import torch
     import transformers
 
     path = Path("artifacts/base")
-    with (path / "model.safetensors").open("rb") as weights:
-        if hashlib.file_digest(weights, "sha256").hexdigest() != (
-                "c1b9b30e907950516ba3c646bdf570d8084c25a6410a0cdca80cf04b11bc13a8"):
-            raise ValueError("Unexpected weights for " + REVISION)
+    verify_weights(path)
     torch.manual_seed(SEED)
     tokenizer = transformers.AutoTokenizer.from_pretrained(path, local_files_only=True)
     model = transformers.AutoModelForCausalLM.from_pretrained(

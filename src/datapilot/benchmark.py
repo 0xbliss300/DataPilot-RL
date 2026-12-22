@@ -36,6 +36,12 @@ def sql_tasks(split, root=Path("data/manifests")):
     return [row for row in rows if row["kind"] == "sql"]
 
 
+def training_tasks(*, grpo=False):
+    """返回完整训练集或已标记的 GRPO 子集，保留原题号、种子和样本权重。"""
+    tasks = sql_tasks("train")
+    return [t for t in tasks if not grpo or t["grpo"]]
+
+
 def identity(task):
     """生成开发集预测标识，防止同题号、不同问题或解码设置混用。"""
     if task["split"] != "dev" or task["kind"] != "sql":

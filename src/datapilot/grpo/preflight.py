@@ -5,11 +5,10 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from .benchmark import DATA_VERSION, MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED, check_study
-from .dataset import digest
-from .model import load_base
-from .prompts import VERSION, prompt
-from .sft_data import training_tasks
+from ..benchmark import DATA_VERSION, MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED, check_study, training_tasks
+from ..dataset import digest
+from ..model import load_base
+from ..prompts import VERSION, prompt
 
 RAW = Path(f"artifacts/base-preflight-{DATA_VERSION}.jsonl")
 REPORT = Path(f"reports/base-preflight-{DATA_VERSION}.json")

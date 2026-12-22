@@ -3,14 +3,8 @@ from collections import Counter
 from pathlib import Path
 import json
 
-from .benchmark import DATA_VERSION, MAX_NEW_TOKENS, check_study, sql_tasks
-from .prompts import VERSION, prompt
-
-
-def training_tasks(*, grpo=False):
-    """返回完整训练集或已标记的 GRPO 子集，保留原题号、种子和样本权重。"""
-    tasks = sql_tasks("train")
-    return [t for t in tasks if not grpo or t["grpo"]]
+from ..benchmark import DATA_VERSION, MAX_NEW_TOKENS, check_study, training_tasks
+from ..prompts import VERSION, prompt
 
 
 def encode_example(task, tokenizer):
