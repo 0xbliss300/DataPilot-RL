@@ -11,6 +11,13 @@ from .benchmark import (MAX_NEW_TOKENS, PREDICTIONS, REVISION, SEED,
 from .prompts import prompt
 
 
+def check_adapter(row, info):
+    """以权重和配置摘要校验预测来源，禁止混用 Base 和不同 LoRA。"""
+    if any(row.get(k) != (info or {}).get(k)
+           for k in ("adapter", "adapter_sha256", "adapter_config_sha256")):
+        raise ValueError("预测的适配器或配置与当前模型不一致")
+
+
 def resume_index(path, tasks, resume, adapter_info=None):
     """返回下一题的索引。禁止覆盖旧记录或向残缺 JSONL 追加。"""
     if not path.exists():
@@ -21,9 +28,7 @@ def resume_index(path, tasks, resume, adapter_info=None):
     rows = [json.loads(line) for line in content.splitlines()]
     check_predictions(tasks, rows, partial=True)
     for row in rows:
-        if any(row.get(k) != (adapter_info or {}).get(k)
-               for k in ("adapter", "adapter_sha256", "adapter_config_sha256")):
-            raise ValueError("预测的适配器或配置与当前模型不一致")
+        check_adapter(row, adapter_info)
     if rows and not content.endswith(b"\n"):
         raise ValueError("预测文件末尾缺少换行，请先检查最后一条记录")
     return len(rows)
@@ -64,24 +69,36 @@ def main():
     generate_dev(sql_tasks("dev"), PREDICTIONS, args.resume)
 
 
-def generate_dev(tasks, path, resume, adapter=None):
-    """共用 Base 的逐题生成流程，续跑前校验 LoRA 权重和配置。"""
+def adapter_identity(adapter):
+    """读取 LoRA 权重与配置摘要，Base 返回空字典。"""
     info = {}
     if adapter is not None:
         info = dict(adapter=adapter.name,
                     adapter_sha256=hashlib.sha256((adapter / "adapter_model.safetensors").read_bytes()).hexdigest(),
                     adapter_config_sha256=hashlib.sha256((adapter / "adapter_config.json").read_bytes()).hexdigest())
+    return info
+
+
+def load_inference(adapter=None):
+    """共享开发集推理和训练候选采样的模型加载方式。"""
+    tokenizer, model, env, stop_ids = load_base()
+    if adapter is not None:
+        import peft
+        model = peft.PeftModel.from_pretrained(model, str(adapter), local_files_only=True).eval()
+        env["peft"] = peft.__version__
+    return tokenizer, model, env, stop_ids
+
+
+def generate_dev(tasks, path, resume, adapter=None):
+    """共用 Base 的逐题生成流程，续跑前校验 LoRA 权重和配置。"""
+    info = adapter_identity(adapter)
     start_at = resume_index(path, tasks, resume, info)
     if start_at == len(tasks):
         print(f"已有完整预测，共 {start_at} 题")
         return
 
     import torch
-    tokenizer, model, env, stop_ids = load_base()
-    if adapter is not None:
-        import peft
-        model = peft.PeftModel.from_pretrained(model, str(adapter), local_files_only=True).eval()
-        env["peft"] = peft.__version__
+    tokenizer, model, env, stop_ids = load_inference(adapter)
     mode = "a" if resume and path.exists() else "x"
     with path.open(mode, encoding="utf8") as out:
         for task in tasks[start_at:]:

@@ -1,9 +1,11 @@
 """训练侧固定反例、抽样、同批双评分的回归测试。"""
 from collections import Counter
+from pathlib import Path
 from unittest import TestCase
 
 from data.fixtures.controlled import cases, diagnose
-from datapilot.grpo.preflight import K, metadata, select_tasks
+from datapilot.grpo.compare import failures
+from datapilot.grpo.preflight import K, metadata, paths, select_tasks
 from datapilot.grpo.reward_audit import grade, group_stats, validate
 
 
@@ -56,3 +58,33 @@ class PreflightTests(TestCase):
         graded = grade(task, dict(candidates=rows))["candidates"]
         self.assertEqual([r["multi"] for r in graded], [1, 0, 0])
         self.assertEqual(graded[2]["reasons"]["simple"], "TRUNCATED")
+
+    def test_adapter_binding(self):
+        task = select_tasks()[0]
+        info = dict(adapter="sft-v2", adapter_sha256="weights", adapter_config_sha256="cfg")
+        candidates = [dict(index=i, raw="SELECT 1", complete=True) for i in range(K)]
+        group = dict(**metadata(task, 0), **info, candidates=candidates)
+        validate([task], [group], info)
+        for key in info:
+            with self.assertRaises(ValueError):
+                validate([task], [group], dict(info, **{key: "changed"}))
+        with self.assertRaises(ValueError):
+            validate([task], [group])
+        with self.assertRaises(ValueError):
+            paths(Path("artifacts/base"))
+        self.assertEqual(len(set(paths() + paths(Path("artifacts/sft-v1"))
+                                 + paths(Path("artifacts/sft-v2")))), 6)
+
+    def test_candidate_denominators(self):
+        reasons = dict(simple="unknown_column", split="unknown_column")
+        rows = [dict(single=0, multi=0, reasons=reasons), dict(single=1, multi=0),
+                dict(single=1, multi=1), dict(single=0, multi=0)]
+        stats = group_stats([dict(candidates=rows)])
+        self.assertEqual((stats["groups"], stats["candidates"]), (1, 4))
+        self.assertEqual((stats["unknown_column"], stats["disagreements"]), (1, 1))
+
+    def test_dev_errors_count_questions(self):
+        error = dict(matched=False, reason="unknown_column")
+        rows = [dict(ex=1), dict(ex=0, snapshots=dict(simple=error, split=error)),
+                dict(ex=0, snapshots=dict(simple=dict(matched=True), split=error))]
+        self.assertEqual(failures(rows), {"unknown_column": 2})

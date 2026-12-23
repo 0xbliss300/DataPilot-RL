@@ -4,6 +4,7 @@ from pathlib import Path
 import unittest
 
 from datapilot.benchmark import MODEL, REVISION, SEED, TRAIN_DATA_VERSION, training_tasks
+from datapilot.sft.eval_epochs import best_epochs, epoch_path
 from datapilot.prompts import VERSION
 from datapilot.sft.train_sft import (OUTPUTS, Settings, expected_parameters, pad_batch, parse_args,
                                   prepare, select_samples, trainer_options)
@@ -90,3 +91,15 @@ class TrainingPlanTests(unittest.TestCase):
         self.assertEqual(opts["per_device_train_batch_size"] * opts["gradient_accumulation_steps"], 8)
         self.assertFalse(opts["packing"])
         self.assertEqual(trainer_options(self.cfg, "smoke", OUTPUTS["smoke"])["num_train_epochs"], 4)
+
+    def test_epoch_run(self):
+        args = parse_args(["--train", "full", "--epoch-run", "artifacts/sft-v3"])
+        self.assertEqual(epoch_path(args.epoch_run, 2), Path("artifacts/sft-v3/sft-v3-e2"))
+        self.assertIsNone(parse_args(["--train", "full"]).epoch_run)
+        with self.assertRaises(SystemExit):
+            parse_args(["--train", "smoke", "--epoch-run", "artifacts/oops"])
+
+    def test_epoch_tie(self):
+        rows = [dict(epoch=i, correct=n) for i, n in enumerate([77, 82, 82, 80], 1)]
+        self.assertEqual(best_epochs(rows), [2, 3])
+        self.assertEqual(best_epochs(rows[:2]), [2])

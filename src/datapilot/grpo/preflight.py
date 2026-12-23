@@ -1,4 +1,5 @@
 """仅从标记为 GRPO 的训练题中分模板采样，离线复用同一批候选。"""
+import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -8,11 +9,19 @@ from time import perf_counter
 from ..benchmark import (MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED,
                          TRAIN_DATA_VERSION, check_study, training_tasks)
 from ..dataset import digest
-from ..model import load_base
+from ..model import adapter_identity, load_inference
 from ..prompts import VERSION, prompt
 
-RAW = Path(f"artifacts/base-preflight-{TRAIN_DATA_VERSION}.jsonl")
-REPORT = Path(f"reports/base-preflight-{TRAIN_DATA_VERSION}.json")
+
+def paths(adapter=None):
+    """按适配器名区分同版训练集上的原始采样和报告。"""
+    name = "base" if adapter is None else adapter.name
+    if adapter is not None and name.lower() in ("", "base"):
+        raise ValueError("适配器目录名不能与 Base 冲突")
+    stem = f"{name}-preflight-{TRAIN_DATA_VERSION}"
+    return Path(f"artifacts/{stem}.jsonl"), Path(f"reports/{stem}.json")
+
+
 GROUPS = 20
 K = 4
 PARAMS = dict(do_sample=True, num_return_sequences=K, temperature=0.8,
@@ -38,6 +47,11 @@ def metadata(task, group):
 
 def main():
     """每题批量生成四条回答，按组保存原始文本、结束状态和耗时（毫秒）。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adapter", type=Path, help="LoRA 目录，默认使用 Base")
+    adapter = parser.parse_args().adapter
+    output, _ = paths(adapter)
+    info = adapter_identity(adapter)
     import torch
     import yaml
 
@@ -46,11 +60,11 @@ def main():
     if (config["training"]["candidates"] != K or config["seeds"]["training"] != SEED
             or config["training"]["temperature"] != PARAMS["temperature"]):
         raise ValueError("采样预算与冻结配置不一致")
-    if RAW.exists():
-        raise FileExistsError(RAW)
+    if output.exists():
+        raise FileExistsError(output)
     tasks = select_tasks()
-    tokenizer, model, environment, stop_ids = load_base()
-    with RAW.open("x", encoding="utf8") as out:
+    tokenizer, model, environment, stop_ids = load_inference(adapter)
+    with output.open("x", encoding="utf8") as out:
         for group, task in enumerate(tasks):
             meta = metadata(task, group)
             torch.manual_seed(meta["group_seed"])
@@ -69,7 +83,7 @@ def main():
                     tokens = tokens[:end+1]
                 raw = tokenizer.decode(tokens, skip_special_tokens=True).strip()
                 candidates.append(dict(index=i, raw=raw, complete=end is not None, tokens=len(tokens)))
-            row = dict(**meta, environment=environment, input_tokens=width, candidates=candidates,
+            row = dict(**meta, **info, environment=environment, input_tokens=width, candidates=candidates,
                        elapsed_ms=round((perf_counter()-start)*1000, 2))
             print(json.dumps(row, ensure_ascii=False), file=out, flush=True)
             print(group+1, task["id"], flush=True)

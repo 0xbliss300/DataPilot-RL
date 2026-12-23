@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from ..benchmark import DATA_VERSION, check_study, read, sql_tasks
-from ..evaluate import evaluate, format_ex
+from ..evaluate import evaluate, format_ex, outcomes
 from ..model import generate_dev
 
 DEFAULT_ADAPTER = Path("artifacts/sft-v2")
@@ -34,6 +34,10 @@ def main():
                 print(json.dumps(row, ensure_ascii=False), file=out)
         print("逐题报告", report)
     else:
+        for old, new in zip(read(report), rows, strict=True):
+            if (any(old.get(k) != v for k, v in new.items() if k != "snapshots")
+                    or outcomes(old) != outcomes(new)):
+                raise ValueError(f"已有报告与本次复评不一致: {new['id']}")
         print("已重新评分，保留原报告", report)
     print("SFT 双快照", format_ex(rows))
 

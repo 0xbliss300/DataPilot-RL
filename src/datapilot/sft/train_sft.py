@@ -126,7 +126,7 @@ def trainer_options(cfg, mode, output):
                 eval_strategy="no", dataloader_num_workers=0)
 
 
-def train(cfg, mode, tokenizer, samples, summary, expected):
+def train(cfg, mode, tokenizer, samples, summary, expected, epoch_run=None):
     """显式训练入口。只保存验证过更新的适配器、分词器、配置与训练记录。"""
     import torch
     from datasets import Dataset
@@ -134,7 +134,7 @@ def train(cfg, mode, tokenizer, samples, summary, expected):
     from transformers import AutoModelForCausalLM, set_seed
     from trl import SFTConfig, SFTTrainer
 
-    output = OUTPUTS[mode]
+    output = epoch_run or OUTPUTS[mode]
     if output.exists():
         raise FileExistsError(f"拒绝覆盖已有实验: {output}")
     if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
@@ -164,6 +164,23 @@ def train(cfg, mode, tokenizer, samples, summary, expected):
     adapter.print_trainable_parameters()
     before = {n: p.detach().cpu().clone() for n, p in params.items()}
     start = perf_counter()
+    if epoch_run:
+        from transformers import TrainerCallback
+
+        class SaveEpoch(TrainerCallback):
+            """在完整轮次结束时保存独立适配器，不改变优化器和采样状态。"""
+
+            def on_epoch_end(self, args, state, control, **kwargs):
+                epoch = round(state.epoch)
+                if not math.isclose(epoch, state.epoch):
+                    raise RuntimeError("未完成整个训练轮次")
+                target = epoch_path(output, epoch)
+                target.mkdir()
+                adapter.save_pretrained(target, safe_serialization=True, save_embedding_layers=False)
+                tokenizer.save_pretrained(target)
+                print(f"已保存 {target}，更新 {state.global_step} 步", flush=True)
+
+        trainer.add_callback(SaveEpoch())
     result = trainer.train()
     torch.cuda.synchronize()
     elapsed = perf_counter() - start
@@ -185,10 +202,16 @@ def train(cfg, mode, tokenizer, samples, summary, expected):
                     gpu=torch.cuda.get_device_name(), python=platform.python_version(),
                     packages={k: version(k) for k in ("torch", "transformers", "peft", "trl",
                                                        "accelerate", "datasets", "safetensors")})
-    adapter.save_pretrained(output, safe_serialization=True, save_embedding_layers=False)
-    tokenizer.save_pretrained(output)
+    if not epoch_run:
+        adapter.save_pretrained(output, safe_serialization=True, save_embedding_layers=False)
+        tokenizer.save_pretrained(output)
     (output / "training.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf8")
+
+
+def epoch_path(run, epoch):
+    """以实验名和轮次区分逐题预测与报告。"""
+    return run / f"{run.name}-e{epoch}"
 
 
 def parse_args(argv=None):
@@ -196,7 +219,11 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, default=Path("configs/sft.yaml"))
     parser.add_argument("--train", choices=tuple(OUTPUTS), help="显式启动小样本或全量训练")
-    return parser.parse_args(argv)
+    parser.add_argument("--epoch-run", type=Path, help="全量训练逐轮保存目录，训练后逐轮评测")
+    args = parser.parse_args(argv)
+    if args.epoch_run and args.train != "full":
+        parser.error("--epoch-run 仅用于 --train full")
+    return args
 
 
 def main(argv=None):
@@ -225,7 +252,16 @@ def main(argv=None):
     if args.train is None:
         print("仅预检，未加载模型或启动训练。")
         return
-    train(cfg, args.train, tokenizer, samples, summary, expected)
+    train(cfg, args.train, tokenizer, samples, summary, expected, args.epoch_run)
+    if args.epoch_run:
+        import gc
+        import torch
+        from .eval_epochs import evaluate_run
+
+        # 释放训练模型后依次加载各轮权重，避免同时驻留两个基座。
+        gc.collect()
+        torch.cuda.empty_cache()
+        evaluate_run(args.epoch_run)
 
 
 if __name__ == "__main__":
