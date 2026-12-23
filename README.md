@@ -149,12 +149,40 @@ python -X utf8 -m unittest discover -s tests -v
 
 ## 项目结构
 
-| 模块 | 主要职责 |
-|---|---|
-| [实验配置](configs/study.yaml) · [LoRA 配置](configs/sft.yaml) | 固定数据划分、采样预算、随机种子与训练超参数 |
-| [业务反例](data/fixtures/) · [数据清单](data/manifests/) | 提供可复现的查询案例、题目和快照摘要 |
-| [提示构造](src/datapilot/prompts.py) · [模型推理](src/datapilot/model.py) | 组织表结构与业务规则，加载基座和 LoRA 适配器 |
-| [只读执行](src/datapilot/executor.py) · [结果比较](src/datapilot/compare.py) · [评测](src/datapilot/evaluate.py) | 执行候选 SQL，记录各快照结果、错误类型和 EX |
-| [监督微调](src/datapilot/sft/train_sft.py) · [逐轮评测](src/datapilot/sft/eval_epochs.py) | 训练 LoRA，保存每轮权重，独立重载并比较开发集表现 |
-| [候选采样](src/datapilot/grpo/preflight.py) · [奖励分析](src/datapilot/grpo/reward_audit.py) | 在同一批候选上比较单快照与多快照奖励 |
-| [接口契约](contracts/v1/) · [测试](tests/) | 定义请求、响应与错误格式，验证业务规则和执行边界 |
+```text
+DataPilot-RL/
+├── configs/
+│   ├── sft.yaml              # LoRA 超参数、长度与小样本配置
+│   └── study.yaml            # 实验分组、随机种子、生成预算与训练步数规则
+├── contracts/v1/             # SQL 生成接口的 JSON Schema 与请求、响应、错误样例
+├── data/
+│   ├── fixtures/             # 退款案例、反例、探针与快照登记
+│   └── manifests/            # 冻结的题目、模板、种子和结果摘要
+│       ├── train.jsonl       # 训练示范及 GRPO 采样标记
+│       ├── dev.jsonl         # 开发集 SQL 题与澄清题
+│       ├── test.jsonl        # 独立测试集
+│       └── challenge.jsonl   # 关联与聚合挑战集
+├── src/datapilot/
+│   ├── dataset.py            # 生成题目、重建 SQLite 快照
+│   ├── benchmark.py          # 校验清单摘要、预测版本、提示与解码设置
+│   ├── sft/                  # 监督微调
+│   │   ├── sft_data.py       # 训练集分词、监督标签和重复样本检查
+│   │   ├── train_sft.py      # LoRA 训练与逐轮权重保存
+│   │   ├── eval_sft.py       # 重载适配器，生成并评测开发集 SQL
+│   │   └── eval_epochs.py    # 比较各轮开发集 EX，选出最佳轮次
+│   ├── grpo/                 # 强化学习准备
+│   │   ├── preflight.py      # 按模板抽样并生成候选
+│   │   ├── reward_audit.py   # 比较单快照与多快照奖励，统计混合组
+│   │   └── compare.py        # 对比不同模型的开发集错误与奖励分布
+│   ├── prompts.py            # 组织问题、表结构和业务口径
+│   ├── model.py              # 加载本地 Qwen 权重与适配器，逐题生成 SQL
+│   ├── executor.py           # 检查查询并限制 SQLite 执行权限与资源
+│   ├── compare.py            # 按题目规则比较查询结果
+│   ├── reward.py             # 合并多份快照的得分，保留失败原因
+│   └── evaluate.py           # 回放开发集输出，计算首次执行准确率
+├── tests/                    # 单元测试、回归测试与数据核对
+├── artifacts/                # 本地模型和推理输出，Git 忽略
+├── reports/                  # 本地评测与奖励报告，Git 忽略
+├── pyproject.toml            # Python 包与评测依赖
+└── README.md
+```
