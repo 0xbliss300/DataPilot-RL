@@ -48,7 +48,22 @@ DataPilot-RL 研究如何判断语言模型生成的 SQL 是否符合电商业�
 | SFT（480 条，第 4 轮） | 0/20 | 0/20 | 0/80 |
 | SFT（1,200 条，第 4 轮） | 0/20 | 0/20 | 0/80 |
 
-两版第 4 轮模型均答对了全部 80 条候选。预留给 GRPO 的 160 道题都已用于 SFT，当前抽样结果只能说明这 20 组缺少奖励差异。第 2 轮模型尚未进行该项预检。后续将用与 SFT 隔离的训练题评估奖励差异，再比较单快照与多快照奖励对 GRPO 训练的影响。
+原预检从 SFT 训练集内抽样。第 2 轮模型在这批题上也得到 80/80，双快照混合组为 0/20。为检查未见问题上的奖励差异，另建了 [500 道独立 GRPO 训练题](data/manifests/grpo500-v1.jsonl)。10 种订单筛选条件与 5 种统计需求组合成 50 个模板族，每族 10 题。生成时检查题目、SQL 骨架、种子及快照与原题库的重叠，并用 Python 独立核对标准查询结果。
+
+**独立题库预检**使用同一第 2 轮模型、种子 42、温度 0.8，从 50 个模板族固定抽取 20 个，每族一道题，每题 4 条候选。以下比例只描述本次抽样。
+
+| 评分方式 | 全错组 | 混合组 | 全对组 | 正奖励候选 |
+|---|---:|---:|---:|---:|
+| 单快照 | 12 | 6/20（30%） | 2 | 20/80 |
+| 双快照 | 15 | 5/20（25%） | 0 | 11/80 |
+
+使用已有适配器运行独立预检时，采样与评分均需指定 `--independent`。复核已有报告时只执行最后一条并加上 `--replay`。
+
+```bash
+python -m datapilot.grpo.pool
+python -m datapilot.grpo.preflight --independent --adapter artifacts/sft-v3/sft-v3-e2
+python -m datapilot.grpo.reward_audit --independent --adapter artifacts/sft-v3/sft-v3-e2 --workers 3
+```
 
 ## 评测演示
 
@@ -115,11 +130,12 @@ flowchart LR
 
 ## 数据集
 
-题库覆盖订单、订单明细、商品和退款四张表。金额使用整数分，退款记录关联到订单。各集合按模板族划分，共有 142 个模板族、1,620 道 SQL 题和 10 道澄清题。
+题库覆盖订单、订单明细、商品和退款四张表。金额使用整数分，退款记录关联到订单。各集合按模板族划分，共有 192 个模板族、2,120 道 SQL 题和 10 道澄清题。
 
 | 集合 | SQL 题数 | 模板族 | 用途 |
 |---|---:|---:|---|
-| [训练集](data/manifests/train.jsonl) | 1,200 | 100 | 监督微调，其中 160 题带有 GRPO 采样标记 |
+| [训练集](data/manifests/train.jsonl) | 1,200 | 100 | 监督微调，保留原 160 题预检标记
+| [独立 GRPO 训练集](data/manifests/grpo500-v1.jsonl) | 500 | 50 | 与 SFT 隔离的奖励预检和训练 |
 | [开发集](data/manifests/dev.jsonl) | 100 | 10 | 比较训练轮次，另有 10 道澄清题单独保留 |
 | [独立测试集](data/manifests/test.jsonl) | 120 | 12 | 评估未见模板上的执行准确率 |
 | [挑战集](data/manifests/challenge.jsonl) | 200 | 20 | 单独评估关联、去重与聚合问题 |
@@ -159,6 +175,7 @@ DataPilot-RL/
 │   ├── fixtures/             # 退款案例、反例、探针与快照登记
 │   └── manifests/            # 冻结的题目、模板、种子和结果摘要
 │       ├── train.jsonl       # 训练示范及 GRPO 采样标记
+│       ├── grpo500-v1.jsonl  # 独立 GRPO 训练题
 │       ├── dev.jsonl         # 开发集 SQL 题与澄清题
 │       ├── test.jsonl        # 独立测试集
 │       └── challenge.jsonl   # 关联与聚合挑战集
@@ -171,6 +188,7 @@ DataPilot-RL/
 │   │   ├── eval_sft.py       # 重载适配器，生成并评测开发集 SQL
 │   │   └── eval_epochs.py    # 比较各轮开发集 EX，选出最佳轮次
 │   ├── grpo/                 # 强化学习准备
+│   │   ├── pool.py           # 生成与校验独立训练清单
 │   │   ├── preflight.py      # 按模板抽样并生成候选
 │   │   ├── reward_audit.py   # 比较单快照与多快照奖励，统计混合组
 │   │   └── compare.py        # 对比不同模型的开发集错误与奖励分布

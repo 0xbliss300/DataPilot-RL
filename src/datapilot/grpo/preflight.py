@@ -8,17 +8,19 @@ from time import perf_counter
 
 from ..benchmark import (MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED,
                          TRAIN_DATA_VERSION, check_study, training_tasks)
+from . import pool
 from ..dataset import digest
 from ..model import adapter_identity, load_inference
 from ..prompts import VERSION, prompt
 
 
-def paths(adapter=None):
+def paths(adapter=None, independent=False):
     """按适配器名区分同版训练集上的原始采样和报告。"""
     name = "base" if adapter is None else adapter.name
     if adapter is not None and name.lower() in ("", "base"):
         raise ValueError("适配器目录名不能与 Base 冲突")
-    stem = f"{name}-preflight-{TRAIN_DATA_VERSION}"
+    version = pool.VERSION if independent else TRAIN_DATA_VERSION
+    stem = f"{name}-preflight-{version}"
     return Path(f"artifacts/{stem}.jsonl"), Path(f"reports/{stem}.json")
 
 
@@ -28,10 +30,10 @@ PARAMS = dict(do_sample=True, num_return_sequences=K, temperature=0.8,
               max_new_tokens=MAX_NEW_TOKENS, top_p=1.0, top_k=0, repetition_penalty=1.0)
 
 
-def select_tasks():
+def select_tasks(independent=False):
     """固定种子无放回抽取 20 个模板族，各取一题，不根据模型结果选题。"""
     families = defaultdict(list)
-    for task in training_tasks(grpo=True):
+    for task in (pool.load_pool() if independent else training_tasks(grpo=True)):
         families[task["template"]].append(task)
     rng = Random(SEED)
     return [rng.choice(families[key]) for key in rng.sample(sorted(families), GROUPS)]
@@ -39,8 +41,10 @@ def select_tasks():
 
 def metadata(task, group):
     """绑定训练清单、题号、提示与每组采样种子，供离线核验。"""
+    independent = task["id"].startswith("rl_")
     return dict(id=task["id"], template=task["template"], model=MODEL, revision=REVISION,
-                data_version=TRAIN_DATA_VERSION, manifest_hash=MANIFESTS["train"],
+                data_version=pool.VERSION if independent else TRAIN_DATA_VERSION,
+                manifest_hash=pool.HASH if independent else MANIFESTS["train"],
                 prompt_version=VERSION, prompt_hash=digest(prompt(task["question"])),
                 selection_seed=SEED, group_seed=SEED + group, sampling=PARAMS)
 
@@ -49,8 +53,10 @@ def main():
     """每题批量生成四条回答，按组保存原始文本、结束状态和耗时（毫秒）。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, help="LoRA 目录，默认使用 Base")
-    adapter = parser.parse_args().adapter
-    output, _ = paths(adapter)
+    parser.add_argument("--independent", action="store_true", help="使用独立 500 题清单")
+    args = parser.parse_args()
+    adapter = args.adapter
+    output, _ = paths(adapter, args.independent)
     info = adapter_identity(adapter)
     import torch
     import yaml
@@ -62,7 +68,7 @@ def main():
         raise ValueError("采样预算与冻结配置不一致")
     if output.exists():
         raise FileExistsError(output)
-    tasks = select_tasks()
+    tasks = select_tasks(args.independent)
     tokenizer, model, environment, stop_ids = load_inference(adapter)
     with output.open("x", encoding="utf8") as out:
         for group, task in enumerate(tasks):

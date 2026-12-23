@@ -88,3 +88,20 @@ class PreflightTests(TestCase):
         rows = [dict(ex=1), dict(ex=0, snapshots=dict(simple=error, split=error)),
                 dict(ex=0, snapshots=dict(simple=dict(matched=True), split=error))]
         self.assertEqual(failures(rows), {"unknown_column": 2})
+
+    def test_independent_pool(self):
+        from datapilot.grpo import pool
+        from datapilot.executor import _validate
+
+        tasks = pool.load_pool()
+        self.assertEqual(list(pool.generate()), tasks)
+        for task in tasks:
+            self.assertIsNone(_validate(task["gold_sql"]), task["id"])
+        selected = select_tasks(True)
+        self.assertEqual(len({t["template"] for t in selected}), 20)
+        self.assertEqual(selected, select_tasks(True))
+        self.assertEqual(metadata(selected[0], 0)["manifest_hash"], pool.HASH)
+        self.assertNotEqual(paths(), paths(independent=True))
+        copied = dict(tasks[0], question=select_tasks()[0]["question"])
+        with self.assertRaisesRegex(ValueError, "question"):
+            pool.validate([copied, *tasks[1:]])
