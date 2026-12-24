@@ -13,6 +13,7 @@ where = ["src"]
 include = ["datapilot*"]
 
 [project.optional-dependencies]
+serve = ["fastapi>=0.115,<1", "pydantic>=2,<3", "uvicorn>=0.30,<1", "httpx>=0.27,<1"]
 sft = [
     "torch==2.9.0",
     "transformers==4.57.1",
