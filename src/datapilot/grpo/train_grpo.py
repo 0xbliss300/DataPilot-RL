@@ -13,6 +13,7 @@ from ..benchmark import MODEL, REVISION, check_study
 from ..model import adapter_identity, load_base
 from ..prompts import VERSION, prompt
 from . import paired, pool
+from .preflight import add_temperature
 from .reward_audit import grade
 
 
@@ -39,30 +40,67 @@ def score_batch(tasks, ids, texts, tokens, eos, workers):
         return list(executor.map(evaluate, enumerate(zip(ids, texts, tokens, strict=True))))
 
 
-def make_reward(tasks, rows, branch, eos, workers, k, output):
+def staged_reward(candidate):
+    """按受限执行器诊断给最高达到的档位，拒绝、超时和截断均不给分。"""
+    if not candidate["complete"]:
+        return 0.0
+    if candidate["multi"]:
+        return 1.0
+    reasons = set(candidate["reasons"].values())
+    compared = {"match", "value_or_order", "row_count", "column_count", "invalid_row"}
+    if not reasons <= compared:
+        return 0.05 if reasons <= {"unknown_column", "ambiguous_column"} else 0.0
+    if candidate["single"]:
+        return 0.4
+    if reasons & {"column_count", "invalid_row"}:
+        return 0.1
+    return 0.2
+
+
+def make_reward(tasks, rows, branch, eos, workers, k, output, dynamic=False):
     """创建单卡回调。要求每次生成恰好一整组，防止 TRL 跨题归一化。"""
     history = []
+    attempts = []
 
     def sql_reward(prompts, completions, completion_ids, task_id, trainer_state, **kwargs):
         step = trainer_state.global_step
-        expected = rows[step]
+        expected = rows[len(attempts)]
         if (step != len(history) or task_id != [expected["task_id"]] * k
                 or prompts != [expected["prompt"]] * k):
             raise ValueError("候选题序或分组异常")
         start = perf_counter()
         candidates = score_batch(tasks, task_id, completions, completion_ids, eos, workers)
-        rewards = [c[branch] for c in candidates]
-        record = dict(step=step+1, task_id=task_id[0], rewards=rewards,
+        rewards = [staged_reward(c) if branch == "staged" else c[branch] for c in candidates]
+        accepted = not dynamic or len(set(rewards)) > 1
+        record = dict(step=step+1, attempt=len(attempts)+1, accepted=accepted,
+                      task_id=task_id[0], rewards=rewards,
                       variance=pvariance(rewards), mixed=len(set(rewards)) > 1,
                       truncated=sum(not c["complete"] for c in candidates),
                       tokens=sum(c["tokens"] for c in candidates),
                       scoring_seconds=perf_counter()-start)
-        history.append(record)
+        attempts.append(record)
+        if accepted:
+            history.append(record)
         with (output / "rollouts.jsonl").open("a", encoding="utf8") as out:
             print(json.dumps(dict(record, candidates=candidates), ensure_ascii=False), file=out)
         return rewards
 
+    sql_reward.attempts = attempts
     return sql_reward, history
+
+
+def study_options(config, study, arm):
+    """固定其他超参，长跑第 20 步作为其他分支的共同对照。"""
+    spec = config["study_v2"]
+    steps = spec["scale_steps"] if arm == "scale" else spec["control_steps"]
+    k, micro = spec["candidates"], spec["micro"]
+    plan = dict(study["training"], candidates=k, target_updates=spec["scale_steps"],
+                checkpoint_interval=spec["control_steps"], temperature=spec["temperature"])
+    opts = settings(dict(config, per_device_train_batch_size=micro,
+                         gradient_accumulation_steps=k//micro), dict(study, training=plan), steps, True)
+    if not steps <= spec["dynamic_max_groups"] <= plan["paired_samples"]:
+        raise ValueError("题目预算超出配对池")
+    return opts
 
 
 def settings(config, study, steps, use_pairs=False):
@@ -94,8 +132,11 @@ def settings(config, study, steps, use_pairs=False):
 def main():
     """从仓库根目录启动一个分支。短训按步数隔离，拒绝覆盖已有运行。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--branch", required=True, choices=["single", "multi"])
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--branch", choices=["single", "multi"])
+    modes.add_argument("--study-arm", choices=["scale", "dynamic", "single", "staged"])
     parser.add_argument("--steps", type=int)
+    add_temperature(parser, default=None)
     parser.add_argument("--paired", action="store_true", help="使用退款配对 200 题，产物单独保存")
     parser.add_argument("--attempt", type=int, default=1, help="重跑时指定新的正整数编号")
     args = parser.parse_args()
@@ -110,14 +151,27 @@ def main():
     config = yaml.safe_load(Path("configs/grpo.yaml").read_text(encoding="utf8"))
     study = yaml.safe_load(Path("configs/study.yaml").read_text(encoding="utf8"))
     target = study["training"]["target_updates"]
-    steps = target if args.steps is None else args.steps
-    options = settings(config, study, steps, args.paired)
-    source = paired if args.paired else pool
-    output = Path(config["outputs"][args.branch])
-    if args.paired:
-        output = output.with_name(f"{source.VERSION}-{args.branch}")
-    if steps != target:
-        output = output.with_name(f"{output.name}-smoke-{steps}")
+    dynamic = args.study_arm == "dynamic"
+    if args.study_arm:
+        if args.steps is not None or args.temperature is not None or args.paired:
+            parser.error("--study-arm 使用配置中的固定实验预算")
+        source = paired
+        args.branch = args.study_arm if args.study_arm in ("single", "staged") else "multi"
+        options = study_options(config, study, args.study_arm)
+        steps = options["max_steps"]
+        output = Path(f"artifacts/d4-k8-{args.study_arm}")
+    else:
+        steps = target if args.steps is None else args.steps
+        options = settings(config, study, steps, args.paired)
+        source = paired if args.paired else pool
+        output = Path(config["outputs"][args.branch])
+        if args.paired:
+            output = output.with_name(f"{source.VERSION}-{args.branch}")
+        if args.temperature is not None and args.temperature != options["temperature"]:
+            options["temperature"] = args.temperature
+            output = output.with_name(f"{output.name}-t{args.temperature:.1f}")
+        if steps != target:
+            output = output.with_name(f"{output.name}-smoke-{steps}")
     if args.attempt < 1:
         parser.error("运行编号必须为正数")
     if args.attempt > 1:
@@ -144,8 +198,10 @@ def main():
         raise ValueError("仅允许更新 LoRA 参数")
     before = {n: p.detach().cpu().clone() for n, p in params.items()}
     rows = examples(tasks.values(), tokenizer, options["seed"])
+    if dynamic:
+        rows = rows[:config["study_v2"]["dynamic_max_groups"]]
     reward, history = make_reward(tasks, rows, args.branch, tokenizer.eos_token_id,
-                                  config["workers"], options["num_generations"], output)
+                                  config["workers"], options["num_generations"], output, dynamic)
     output.mkdir(parents=True, exist_ok=False)
     class StepTimer(TrainerCallback):
         """按优化步记录生成、判分和更新的总耗时，跳过的步单独标记。"""
@@ -158,14 +214,30 @@ def main():
             history[-1].update(seconds=perf_counter()-self.start,
                                skipped=trainer.accelerator.optimizer_step_was_skipped)
 
-    trainer = GRPOTrainer(model=model, args=train_args, processing_class=tokenizer,
+    class DynamicTrainer(GRPOTrainer):
+        """单卡每次只提交一整组。丢弃同分组的整批张量，再生成下一题。"""
+
+        def _generate_and_score_completions(self, inputs):
+            if not self.model.training:
+                return super()._generate_and_score_completions(inputs)
+            while len(reward.attempts) < len(rows):
+                row = rows[len(reward.attempts)]
+                batch = super()._generate_and_score_completions([row.copy() for _ in inputs])
+                if reward.attempts[-1]["accepted"]:
+                    return batch
+                del batch
+            raise RuntimeError("动态采样预算用尽，保留原始采样")
+
+    trainer_class = DynamicTrainer if dynamic else GRPOTrainer
+    trainer = trainer_class(model=model, args=train_args, processing_class=tokenizer,
                           train_dataset=Dataset.from_list(rows), reward_funcs=reward, callbacks=[StepTimer()])
     if len(model.peft_config) != 1 or trainer.ref_model is not None:
         raise RuntimeError("预期单个 LoRA 且不加载额外参考模型")
     report = dict(branch=args.branch, model=MODEL, revision=REVISION, **info,
                   data_version=source.VERSION, manifest_hash=source.HASH, prompt_version=VERSION,
                   environment=env, packages={k: version(k) for k in ("trl", "peft", "accelerate", "datasets")},
-                  options=options, task_ids=[r["task_id"] for r in rows[:steps]])
+                  options=options, study_arm=args.study_arm,
+                  task_ids=[r["task_id"] for r in (rows if dynamic else rows[:steps])])
     (output / "run.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     start = perf_counter()
     result = trainer.train()
@@ -175,6 +247,8 @@ def main():
         raise RuntimeError("训练步数异常或发生非有限值")
     changed = any(not torch.equal(before[n], p.detach().cpu()) for n, p in params.items())
     report.update(steps=result.global_step, optimizer_steps=sum(not g["skipped"] for g in history),
+                  sampled_groups=len(reward.attempts), generated_tokens=sum(g["tokens"] for g in reward.attempts),
+                  task_ids=[g["task_id"] for g in history],
                   weights_changed=changed,
                   mixed_ratio=sum(r["mixed"] for r in history)/steps, groups=history,
                   elapsed_seconds=perf_counter()-start, peak_allocated_bytes=torch.cuda.max_memory_allocated(),

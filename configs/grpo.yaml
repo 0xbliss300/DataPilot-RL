@@ -12,3 +12,11 @@ learning_rate: 5.0e-6
 max_completion_length: 256
 # 不引入相对裸基座的 KL 惩罚
 beta: 0.0
+# 第二轮单因素对照，共享固定双快照 20 步检查点。
+study_v2:
+  candidates: 8
+  micro: 2
+  temperature: 1.2
+  control_steps: 20
+  scale_steps: 200
+  dynamic_max_groups: 200

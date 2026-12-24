@@ -8,7 +8,7 @@ from datapilot.dataset import paired_records
 from datapilot.executor import _validate
 from datapilot.grpo import paired, pool
 from datapilot.grpo.preflight import metadata, paths, select_tasks
-from datapilot.grpo.reward_audit import grade
+from datapilot.grpo.reward_audit import diversity, grade, validate
 from datapilot.grpo.train_grpo import examples, settings
 
 
@@ -62,6 +62,55 @@ class PairedTests(TestCase):
                                 paths(None, not use_pairs, use_pairs))
         with self.assertRaises(ValueError):
             select_tasks(train_order=True)
+
+    def test_fresh_tasks(self):
+        seen = {t["id"] for order in (False, True)
+                for t in select_tasks(use_pairs=True, train_order=order)}
+        tasks = select_tasks(use_pairs=True, fresh=True)
+        self.assertEqual(len({t["template"] for t in tasks}), 20)
+        self.assertFalse(seen.intersection(t["id"] for t in tasks))
+        self.assertEqual(tasks, select_tasks(use_pairs=True, fresh=True))
+        with self.assertRaises(ValueError):
+            select_tasks(use_pairs=True, fresh=True, train_order=True)
+
+    def test_temperature_binding(self):
+        task = self.rows[0]
+        candidates = [dict(index=i, raw="SELECT 1", complete=True) for i in range(4)]
+        group = dict(**metadata(task, 0, 1.1), candidates=candidates)
+        validate([task], [group], temperature=1.1)
+        with self.assertRaises(ValueError):
+            validate([task], [group])
+        self.assertEqual(metadata(task, 0)["sampling"]["temperature"], 0.8)
+        self.assertEqual(len({paths(use_pairs=True, fresh=fresh, temperature=t)
+                              for fresh in (False, True) for t in (0.8, 1.1, 1.2)}), 6)
+
+    def test_mixed_signal_quality(self):
+        def candidate(a, b, reason):
+            return dict(single=a, multi=b, raw=reason, complete=True,
+                        reasons=dict(simple="match" if a else reason, split=reason))
+
+        good = candidate(1, 1, "match")
+        wrong = candidate(1, 0, "row_count")
+        invalid = candidate(0, 0, "unknown_column")
+        groups = [dict(candidates=cs) for cs in
+                  ([good, good, wrong, invalid], [good, good, good, invalid], [wrong]*4)]
+        stats = diversity(groups)
+        self.assertEqual(stats["multi"]["mixed"], 2)
+        self.assertEqual(stats["executable_mixed"], 1)
+        self.assertEqual(stats["changed_groups"], 1)
+        self.assertEqual(stats["distinct_within_groups"], 6)
+
+    def test_eight_candidates(self):
+        task = self.rows[0]
+        rows = [dict(index=i, raw="SELECT 1", complete=True, single=1, multi=int(i<4),
+                     reasons=dict(simple="match", split="match" if i<4 else "row_count")) for i in range(8)]
+        group = dict(**metadata(task, 0, 1.2, 8), candidates=rows)
+        validate([task], [group], temperature=1.2, k=8)
+        self.assertEqual(diversity([group])["multi"]["mixed"], 1)
+        self.assertEqual(diversity([group])["single"]["all_correct"], 1)
+        self.assertNotEqual(paths(k=8), paths(k=4))
+        with self.assertRaises(ValueError):
+            validate([task], [group], temperature=1.2)
 
     def test_version_binding(self):
         import yaml
