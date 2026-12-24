@@ -1,0 +1,14 @@
+adapter: artifacts/sft-v3/sft-v3-e2
+adapter_sha256: ffca33025b0ca5555bc9983fb06c1d466715df7c52d9ab13e1f135a9accee7bc
+adapter_config_sha256: 28266b0bb98c473127487153b86e1d841b1a8dded4741ff44810a00eec5b3ce5
+outputs:
+  single: artifacts/grpo-single-v1
+  multi: artifacts/grpo-v1
+workers: 3
+# 其余配对预算和清单由 study.yaml 提供。每次更新只处理一组。
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+learning_rate: 5.0e-6
+max_completion_length: 256
+# 不引入相对裸基座的 KL 惩罚
+beta: 0.0

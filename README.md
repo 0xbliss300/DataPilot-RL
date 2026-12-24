@@ -65,6 +65,20 @@ python -m datapilot.grpo.preflight --independent --adapter artifacts/sft-v3/sft-
 python -m datapilot.grpo.reward_audit --independent --adapter artifacts/sft-v3/sft-v3-e2 --workers 3
 ```
 
+## D4 单卡 GRPO
+
+从仓库根目录使用已安装训练依赖的 datapilot-rl 环境。准备本地基座 `artifacts/base` 和 `artifacts/sft-v3/sft-v3-e2`。[训练入口](src/datapilot/grpo/train_grpo.py) 校验基座、适配器和独立题库摘要，只更新已有 LoRA。两次运行分别从同一份 SFT 权重开始。
+
+```powershell
+python -X utf8 -m datapilot.grpo.train_grpo --branch multi --steps 1
+python -X utf8 -m datapilot.grpo.train_grpo --branch single --steps 5
+python -X utf8 -m datapilot.grpo.train_grpo --branch multi --steps 5
+```
+
+[study.yaml](configs/study.yaml) 指定清单、种子、候选数和共同预算。[grpo.yaml](configs/grpo.yaml) 指定适配器、学习率和显存相关参数。每步一题，4 条候选分 4 次反向传播。两分支都记录两份快照的评分，single 只用 simple 计算奖励，multi 要求两份都通过。β 为 0，不计算额外的参考模型 KL 项。
+
+省略 `--steps` 执行 20 步，分别保存到 `artifacts/grpo-single-v1` 和 `artifacts/grpo-v1`。每 5 步保存模型，不保存优化器。短训目录追加 `-smoke-步数`。目录已存在时可用 `--attempt 2` 从原始 SFT 重新开始，保留之前的结果。每次运行查看 `run.json`、`rollouts.jsonl` 和 `training.json`，分别核对配置、候选和梯度等训练记录。全程权重未变时入口报错。用 `python -m datapilot.sft.eval_sft --adapter artifacts/grpo-v1` 复测开发集，单快照组替换目录即可。
+
 ## 评测演示
 
 > 2025 年 3 月下单的订单，扣除全部成功退款后，净销售额是多少？
