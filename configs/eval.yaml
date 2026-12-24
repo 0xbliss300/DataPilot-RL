@@ -1,0 +1,30 @@
+version: eval-v1
+data_version: d2-v2
+splits:
+  - test
+  - challenge
+decoding: greedy
+max_new_tokens: 256
+batch_size: 10
+seed: 42
+workers: 3
+raw_dir: artifacts/eval-v1
+report_dir: reports/eval-v1
+bootstrap:
+  unit: template_family
+  repetitions: 2000
+  confidence: 0.95
+  seed: 42
+models:
+  - id: B
+    name: sft-v3-e2
+    role: SFT 基线（开发集 90/100）
+    adapter: artifacts/sft-v3/sft-v3-e2
+  - id: G
+    name: d4-k8-single
+    role: 单快照 GRPO 对照（K=8，20 步）
+    adapter: artifacts/d4-k8-single
+  - id: C
+    name: d4-k8-scale
+    role: 多快照 GRPO 主力（K=8，200 步）
+    adapter: artifacts/d4-k8-scale

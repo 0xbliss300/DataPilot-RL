@@ -53,14 +53,35 @@ def training_tasks(*, grpo=False):
     return [t for t in tasks if not grpo or t["grpo"]]
 
 
+def split_identity(task, split):
+    """生成指定切分 SQL 题的预测标识，防止跨切分、改题或换解码混用。"""
+    if split not in ("dev", "test", "challenge"):
+        raise ValueError(f"不支持的评测切分: {split}")
+    if task["split"] != split or task["kind"] != "sql":
+        raise ValueError(f"仅接受 {split} 切分的 SQL 题")
+    return dict(id=task["id"], model=MODEL, revision=REVISION, data_version=DATA_VERSION,
+                manifest_hash=MANIFESTS[split], prompt_version=VERSION,
+                prompt_hash=digest(prompt(task["question"])), decoding="greedy",
+                max_new_tokens=MAX_NEW_TOKENS, seed=SEED)
+
+
 def identity(task):
     """生成开发集预测标识，防止同题号、不同问题或解码设置混用。"""
     if task["split"] != "dev" or task["kind"] != "sql":
         raise ValueError("Base 基线只接受开发集 SQL 题")
-    return dict(id=task["id"], model=MODEL, revision=REVISION, data_version=DATA_VERSION,
-                manifest_hash=MANIFESTS["dev"], prompt_version=VERSION,
-                prompt_hash=digest(prompt(task["question"])), decoding="greedy",
-                max_new_tokens=MAX_NEW_TOKENS, seed=SEED)
+    return split_identity(task, "dev")
+
+
+def check_split_predictions(tasks, rows, split, *, partial=False):
+    """核对指定切分的逐题顺序、来源与输出类型。"""
+    if len(rows) > len(tasks) or (not partial and len(rows) != len(tasks)):
+        raise ValueError(f"{split} 切分应有 {len(tasks)} 条预测，实际 {len(rows)} 条")
+    for task, row in zip(tasks, rows):
+        for key, value in split_identity(task, split).items():
+            if row.get(key) != value:
+                raise ValueError(f"{task['id']} 预测不匹配: {key}")
+        if type(row.get("complete")) is not bool or not isinstance(row.get("raw"), str):
+            raise ValueError(f"{task['id']} 预测格式错误")
 
 
 def check_predictions(tasks, rows, *, partial=False):

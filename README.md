@@ -1,5 +1,18 @@
 <h1 align="center">DataPilot-RL</h1>
 
+## 本地 V3-e2 推理
+
+在已具备 CUDA、Transformers 和 PEFT 的 datapilot-rl 环境中，从仓库根目录执行以下命令。保留现有 GPU 版 PyTorch，准备好 artifacts/base 和 artifacts/sft-v3/sft-v3-e2。
+
+```powershell
+python -m pip install -e ".[serve]"
+python -X utf8 -m datapilot.serve --port 8000
+```
+
+服务仅监听 127.0.0.1，单进程串行推理。在另一终端执行 `Invoke-RestMethod http://127.0.0.1:8000/health` 检查加载状态。前台运行时按 Ctrl+C 释放显存。不要同时启动多个副本。
+
+GET /v1/models 返回 sft-v3-e2。POST /v1/chat/completions 接受 model、messages、temperature=0、stream=false 和 max_tokens（1 到 256），输入最多 2048 tokens。客户端提供提示，服务应用聊天模板。该端点只生成文本，业务库查询由 DataPilot-Agent 受限执行。独立的 /v1/sql/generate 契约保持原样。
+
 <p align="center"><strong>面向电商分析的 Text-to-SQL 多快照评测与强化学习研究项目</strong></p>
 
 <p align="center">
@@ -77,6 +90,19 @@ python -X utf8 -m datapilot.grpo.reward_audit --paired --adapter artifacts/sft-v
 
 默认按族抽 20 题。采样和评分命令同时追加 `--train-order` 可预检训练器打乱后的前 20 题，结果独立保存。把两条命令的 `--paired` 换成 `--independent` 可检查旧版 500 题。复核已有评分时只运行评分命令并追加 `--replay`。预检使用固定权重，不模拟参数更新。检查同一候选的奖励分歧时也要看混合组数，整组全对变全错时仍没有组内相对优势。
 
+### 在相同题目上对照采样温度
+
+固定 SFT-v3-e2、每题 4 条候选和组种子。用 `--paired --train-order` 在训练顺序前 20 题比较温度。再把两条命令的 `--train-order` 同时换成 `--fresh`，从配对训练池排除旧分层预检和训练前 20 题，每个模板族再抽一题。新题仍共享模板，不能代表独立测试集表现。
+
+```powershell
+python -X utf8 -m datapilot.grpo.preflight --paired --train-order --temperature 1.2 --adapter artifacts/sft-v3/sft-v3-e2
+python -X utf8 -m datapilot.grpo.reward_audit --paired --train-order --temperature 1.2 --adapter artifacts/sft-v3/sft-v3-e2 --workers 3
+```
+
+温度可选 0.8、1.0、1.1、1.2，默认 0.8 保留历史路径。其他温度在文件名中带有温度后缀。已有报告使用第二条命令追加 `--replay`，评分时核对采样参数与题序。输出的 `multi.mixed` 统计双快照奖励组内有对有错的题数，`executable_mixed` 仅统计去掉截断和执行失败后仍有对有错的组。两种奖励至少一组非常数且奖励向量不同的题数记为 `changed_groups`。原始评分文件沿用原结构。
+
+训练入口也接受 `--temperature`，显式覆盖 study.yaml 温度时输出到带温度后缀的独立目录。分支对照应使用相同温度。
+
 ## D4 单卡 GRPO
 
 从仓库根目录使用已安装训练依赖的 datapilot-rl 环境。准备本地基座 `artifacts/base` 和 `artifacts/sft-v3/sft-v3-e2`。[训练入口](src/datapilot/grpo/train_grpo.py) 校验基座、适配器和独立题库摘要，只更新已有 LoRA。两次运行分别从同一份 SFT 权重开始。
@@ -92,6 +118,26 @@ python -X utf8 -m datapilot.grpo.train_grpo --branch multi --steps 5
 省略 `--steps` 执行 20 步，分别保存到 `artifacts/grpo-single-v1` 和 `artifacts/grpo-v1`。每 5 步保存模型，不保存优化器。短训目录追加 `-smoke-步数`。目录已存在时可用 `--attempt 2` 从原始 SFT 重新开始，保留之前的结果。每次运行查看 `run.json`、`rollouts.jsonl` 和 `training.json`，分别核对配置、候选和梯度等训练记录。全程权重未变时入口报错。用 `python -m datapilot.sft.eval_sft --adapter artifacts/grpo-v1` 复测开发集，单快照组替换目录即可。
 
 训练默认沿用 grpo500-v1。训练命令追加 `--paired` 切换到配对题库，输出目录改为 `artifacts/grpo-refund-v2-single` 或 `artifacts/grpo-refund-v2-multi`，不会覆盖旧模型。
+
+## K=8 五项实验
+
+在 datapilot-rl 环境使用同一份 SFT-v3-e2、grpo-refund-v2、种子 42、温度 1.2 和学习率 5e-6。以下训练命令适用于新实验目录。保留已有产物时不要重新运行训练。每个分支独立加载起始模型。
+
+```powershell
+python -X utf8 -m datapilot.grpo.preflight --paired --train-order --temperature 1.2 --k 8 --adapter artifacts/sft-v3/sft-v3-e2
+python -X utf8 -m datapilot.grpo.reward_audit --paired --train-order --temperature 1.2 --k 8 --adapter artifacts/sft-v3/sft-v3-e2 --workers 4
+python -X utf8 -m datapilot.grpo.train_grpo --study-arm scale
+python -X utf8 -m datapilot.grpo.train_grpo --study-arm dynamic
+python -X utf8 -m datapilot.grpo.train_grpo --study-arm staged
+python -X utf8 -m datapilot.grpo.train_grpo --study-arm single
+python -X utf8 -m datapilot.grpo.eval_study
+```
+
+1. 用相同题序比较 K=4 和 K=8。候选数翻倍，分别报告每组多样性和总生成量。
+2. dynamic 借用 DAPO 动态采样，按题序跳过双快照同分组，收满 20 个混合组后停止。最多采样 200 组。rollouts.jsonl 记录所有尝试，accepted 标明进入反向传播的组。保留 GRPO 损失。固定更新次数时生成预算和入选题目可能不同。
+3. scale 按固定题序、双快照二值奖励跑 200 步，每 20 步保存。用这次运行的第 20 步作为所有短训的共同对照。
+4. staged 使用离散奖励。拒绝、超时、截断及其他未识别失败给 0，未知列或歧义列给 0.05，执行成功但列数或类型不符给 0.1，结果行数或值错误给 0.2，仅 simple 正确给 0.4，两份都正确给 1。若执行失败则优先处理失败。比较行数在类型检查之前，结构奖励是近似指标。
+5. single 使用 simple 的二值奖励。单快照和分阶段分支均跑 20 步。开发集用固定批次 10 逐题贪心解码，所有分支都要求双快照通过。同题、相同生成文本且结束状态相同的候选复用本次只读执行结果。
 
 ## 评测演示
 
@@ -191,12 +237,31 @@ python -X utf8 -m unittest discover -s tests -v
 
 模型推理与微调需要本地 Qwen 权重和 CUDA 环境。模型依赖见 [pyproject.toml](pyproject.toml) 的 `sft` 可选依赖。仓库不包含模型权重和本地实验输出。
 
+### 本地推理服务与正式评测（eval-v1）
+
+启动单卡推理服务（通过 `--adapter` 切换不同 LoRA，传 `base` 加载裸基座）：
+
+```bash
+python -X utf8 -m datapilot.serve --adapter artifacts/d4-k8-scale --port 8000
+python -X utf8 -m datapilot.serve --adapter artifacts/d4-k8-scale --write-manifest artifacts/d4-k8-scale/manifest.json
+python -X utf8 -m datapilot.serve --adapter artifacts/sft-v3/sft-v3-e2 --parity artifacts/d4-study-sft-dev.jsonl
+```
+
+按 [configs/eval.yaml](configs/eval.yaml) 对独立测试集（120 题）与挑战集（200 题）执行三快照正式评测及 2000 次模板族 Bootstrap 统计（支持 `--resume` 断点续跑和 `--analyze` 纯 CPU 重算）：
+
+```bash
+python -X utf8 -m datapilot.eval_release --run --analyze
+python -X utf8 -m datapilot.eval_release --analyze
+```
+
 ## 项目结构
 
 ```text
 DataPilot-RL/
 ├── configs/
 │   ├── sft.yaml              # LoRA 超参数、长度与小样本配置
+│   ├── grpo.yaml             # GRPO 采样、奖励与预算配置
+│   ├── eval.yaml             # eval-v1 正式测试集/挑战集评测清单
 │   └── study.yaml            # 实验分组、随机种子、生成预算与训练步数规则
 ├── contracts/v1/             # SQL 生成接口的 JSON Schema 与请求、响应、错误样例
 ├── data/
@@ -204,6 +269,7 @@ DataPilot-RL/
 │   └── manifests/            # 冻结的题目、模板、种子和结果摘要
 │       ├── train.jsonl       # 训练示范及 GRPO 采样标记
 │       ├── grpo500-v1.jsonl  # 独立 GRPO 训练题
+│       ├── grpo-refund-v2.jsonl # 退款配对 GRPO 训练题
 │       ├── dev.jsonl         # 开发集 SQL 题与澄清题
 │       ├── test.jsonl        # 独立测试集
 │       └── challenge.jsonl   # 关联与聚合挑战集
@@ -215,17 +281,22 @@ DataPilot-RL/
 │   │   ├── train_sft.py      # LoRA 训练与逐轮权重保存
 │   │   ├── eval_sft.py       # 重载适配器，生成并评测开发集 SQL
 │   │   └── eval_epochs.py    # 比较各轮开发集 EX，选出最佳轮次
-│   ├── grpo/                 # 强化学习准备
+│   ├── grpo/                 # 强化学习准备与训练
 │   │   ├── pool.py           # 生成与校验独立训练清单
+│   │   ├── paired.py         # 退款配对训练题与控制变量校验
 │   │   ├── preflight.py      # 按模板抽样并生成候选
 │   │   ├── reward_audit.py   # 比较单快照与多快照奖励，统计混合组
+│   │   ├── train_grpo.py     # GRPO 强化学习训练入口
+│   │   ├── eval_study.py     # K=8 消融实验开发集复测
 │   │   └── compare.py        # 对比不同模型的开发集错误与奖励分布
 │   ├── prompts.py            # 组织问题、表结构和业务口径
 │   ├── model.py              # 加载本地 Qwen 权重与适配器，逐题生成 SQL
+│   ├── serve.py              # FastAPI 本地推理服务、版本清单与 Parity 核对
 │   ├── executor.py           # 检查查询并限制 SQLite 执行权限与资源
 │   ├── compare.py            # 按题目规则比较查询结果
 │   ├── reward.py             # 合并多份快照的得分，保留失败原因
-│   └── evaluate.py           # 回放开发集输出，计算首次执行准确率
+│   ├── evaluate.py           # 回放开发集输出，计算首次执行准确率
+│   └── eval_release.py       # 独立测试集与挑战集正式评测与 Bootstrap 统计
 ├── tests/                    # 单元测试、回归测试与数据核对
 ├── artifacts/                # 本地模型和推理输出，Git 忽略
 ├── reports/                  # 本地评测与奖励报告，Git 忽略
