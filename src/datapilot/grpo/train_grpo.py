@@ -12,7 +12,7 @@ from time import perf_counter
 from ..benchmark import MODEL, REVISION, check_study
 from ..model import adapter_identity, load_base
 from ..prompts import VERSION, prompt
-from . import pool
+from . import paired, pool
 from .reward_audit import grade
 
 
@@ -65,11 +65,12 @@ def make_reward(tasks, rows, branch, eos, workers, k, output):
     return sql_reward, history
 
 
-def settings(config, study, steps):
+def settings(config, study, steps, use_pairs=False):
     """验证独立清单、起始权重和单卡预算，返回 TRL 参数。"""
     plan = study["training"]
     k = plan["candidates"]
-    if (Path(plan["grpo_manifest"]) != pool.FILE or plan["grpo_samples"] != 500
+    prefix, source, size = ("paired", paired, 200) if use_pairs else ("grpo", pool, 500)
+    if (Path(plan[f"{prefix}_manifest"]) != source.FILE or plan[f"{prefix}_samples"] != size
             or Path(config["adapter"]).name != "sft-v3-e2"):
         raise ValueError("训练数据或起始模型不符")
     micro = config["per_device_train_batch_size"]
@@ -95,6 +96,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch", required=True, choices=["single", "multi"])
     parser.add_argument("--steps", type=int)
+    parser.add_argument("--paired", action="store_true", help="使用退款配对 200 题，产物单独保存")
     parser.add_argument("--attempt", type=int, default=1, help="重跑时指定新的正整数编号")
     args = parser.parse_args()
     import torch
@@ -109,8 +111,11 @@ def main():
     study = yaml.safe_load(Path("configs/study.yaml").read_text(encoding="utf8"))
     target = study["training"]["target_updates"]
     steps = target if args.steps is None else args.steps
-    options = settings(config, study, steps)
+    options = settings(config, study, steps, args.paired)
+    source = paired if args.paired else pool
     output = Path(config["outputs"][args.branch])
+    if args.paired:
+        output = output.with_name(f"{source.VERSION}-{args.branch}")
     if steps != target:
         output = output.with_name(f"{output.name}-smoke-{steps}")
     if args.attempt < 1:
@@ -126,7 +131,7 @@ def main():
     train_args = GRPOConfig(output_dir=str(output), **options)
     if torch.cuda.device_count() != 1 or train_args.world_size != 1:
         raise RuntimeError("仅支持单进程单卡 CUDA")
-    tasks = {t["id"]: t for t in pool.load_pool()}
+    tasks = {t["id"]: t for t in source.load_pool()}
     torch.cuda.reset_peak_memory_stats()
     tokenizer, base, env, _ = load_base()
     tokenizer.padding_side = "left"
@@ -158,7 +163,7 @@ def main():
     if len(model.peft_config) != 1 or trainer.ref_model is not None:
         raise RuntimeError("预期单个 LoRA 且不加载额外参考模型")
     report = dict(branch=args.branch, model=MODEL, revision=REVISION, **info,
-                  data_version=pool.VERSION, manifest_hash=pool.HASH, prompt_version=VERSION,
+                  data_version=source.VERSION, manifest_hash=source.HASH, prompt_version=VERSION,
                   environment=env, packages={k: version(k) for k in ("trl", "peft", "accelerate", "datasets")},
                   options=options, task_ids=[r["task_id"] for r in rows[:steps]])
     (output / "run.json").write_text(json.dumps(report, indent=2), encoding="utf8")

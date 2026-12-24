@@ -656,6 +656,22 @@ def records(split, seed, variant):
     return dict(orders=orders, order_items=items, products=products, refunds=refunds)
 
 
+def paired_records(seed, variant):
+    """只拆分部分退款，配对快照中每单退款总分和其他三张表保持不变。"""
+    if variant not in ("simple", "split"):
+        raise ValueError("未知退款快照")
+    tables = records("train", seed, "simple")
+    if variant == "split":
+        refunds = []
+        for oid, cents in tables["refunds"]:
+            if oid % 3:
+                refunds.extend([(oid, cents // 2), (oid, cents - cents // 2)])
+            else:
+                refunds.append((oid, cents))
+        tables["refunds"] = refunds
+    return tables
+
+
 def populate(db, tables):
     for name, cols in COLUMNS.items():
         decl = ",".join(c + (" TEXT" if c in ("day", "category") else " INTEGER") for c in cols)

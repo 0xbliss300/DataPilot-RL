@@ -65,6 +65,18 @@ python -m datapilot.grpo.preflight --independent --adapter artifacts/sft-v3/sft-
 python -m datapilot.grpo.reward_audit --independent --adapter artifacts/sft-v3/sft-v3-e2 --workers 3
 ```
 
+## 退款配对题库与奖励预检
+
+[grpo-refund-v2](data/manifests/grpo-refund-v2.jsonl) 包含 200 道独立训练题。单笔和累计两种口径、两种阈值方向与五种统计方式组成 20 个模板族。两份快照的订单、商品、明细和每单退款总额相同，split 将部分退款拆成两笔。[生成器](src/datapilot/grpo/paired.py) 用独立 Python 计算核验标准 SQL，并要求交换单笔与累计口径后只在 simple 上答对。这个筛选条件只验证题目能暴露错误。实际分歧要用模型生成的候选测量。
+
+```powershell
+python -X utf8 -m datapilot.grpo.paired
+python -X utf8 -m datapilot.grpo.preflight --paired --adapter artifacts/sft-v3/sft-v3-e2
+python -X utf8 -m datapilot.grpo.reward_audit --paired --adapter artifacts/sft-v3/sft-v3-e2 --workers 3
+```
+
+默认按族抽 20 题。采样和评分命令同时追加 `--train-order` 可预检训练器打乱后的前 20 题，结果独立保存。把两条命令的 `--paired` 换成 `--independent` 可检查旧版 500 题。复核已有评分时只运行评分命令并追加 `--replay`。预检使用固定权重，不模拟参数更新。检查同一候选的奖励分歧时也要看混合组数，整组全对变全错时仍没有组内相对优势。
+
 ## D4 单卡 GRPO
 
 从仓库根目录使用已安装训练依赖的 datapilot-rl 环境。准备本地基座 `artifacts/base` 和 `artifacts/sft-v3/sft-v3-e2`。[训练入口](src/datapilot/grpo/train_grpo.py) 校验基座、适配器和独立题库摘要，只更新已有 LoRA。两次运行分别从同一份 SFT 权重开始。
@@ -78,6 +90,8 @@ python -X utf8 -m datapilot.grpo.train_grpo --branch multi --steps 5
 [study.yaml](configs/study.yaml) 指定清单、种子、候选数和共同预算。[grpo.yaml](configs/grpo.yaml) 指定适配器、学习率和显存相关参数。每步一题，4 条候选分 4 次反向传播。两分支都记录两份快照的评分，single 只用 simple 计算奖励，multi 要求两份都通过。β 为 0，不计算额外的参考模型 KL 项。
 
 省略 `--steps` 执行 20 步，分别保存到 `artifacts/grpo-single-v1` 和 `artifacts/grpo-v1`。每 5 步保存模型，不保存优化器。短训目录追加 `-smoke-步数`。目录已存在时可用 `--attempt 2` 从原始 SFT 重新开始，保留之前的结果。每次运行查看 `run.json`、`rollouts.jsonl` 和 `training.json`，分别核对配置、候选和梯度等训练记录。全程权重未变时入口报错。用 `python -m datapilot.sft.eval_sft --adapter artifacts/grpo-v1` 复测开发集，单快照组替换目录即可。
+
+训练默认沿用 grpo500-v1。训练命令追加 `--paired` 切换到配对题库，输出目录改为 `artifacts/grpo-refund-v2-single` 或 `artifacts/grpo-refund-v2-multi`，不会覆盖旧模型。
 
 ## 评测演示
 

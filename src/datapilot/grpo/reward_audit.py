@@ -8,7 +8,7 @@ from pathlib import Path
 from ..benchmark import MANIFESTS, TRAIN_DATA_VERSION, read, training_tasks
 from ..evaluate import score
 from ..model import adapter_identity, check_adapter
-from .preflight import K, metadata, paths, select_tasks
+from .preflight import K, add_pool_args, metadata, paths, select_tasks
 
 
 def validate(tasks, groups, info=None):
@@ -54,11 +54,11 @@ def grade(task, group):
     return dict(group, candidates=candidates)
 
 
-def audit(groups, workers, info=None, independent=False):
+def audit(groups, workers, info=None, independent=False, use_pairs=False, train_order=False):
     """回放训练样本，返回按题诊断、重复样本计数和控制反例。"""
     from data.fixtures.controlled import diagnose
 
-    tasks = select_tasks(independent)
+    tasks = select_tasks(independent, use_pairs, train_order)
     validate(tasks, groups, info)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         graded = list(pool.map(grade, tasks, groups))
@@ -75,19 +75,20 @@ def main():
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--adapter", type=Path, help="与采样阶段相同的 LoRA 目录")
-    parser.add_argument("--independent", action="store_true", help="使用独立 500 题清单")
+    add_pool_args(parser)
     args = parser.parse_args()
-    raw, target = paths(args.adapter, args.independent)
+    selection = (args.independent, args.paired, args.train_order)
+    raw, target = paths(args.adapter, *selection)
     info = adapter_identity(args.adapter)
     if args.replay:
         old = json.loads(target.read_text(encoding="utf8"))
-        report = audit(old["groups"], args.workers, info, args.independent)
+        report = audit(old["groups"], args.workers, info, *selection)
         if report != old:
             raise ValueError("复查结果与保存的报告不符")
     else:
         if target.exists():
             parser.error("已有报告，请使用 --replay")
-        report = audit(read(raw), args.workers, info, args.independent)
+        report = audit(read(raw), args.workers, info, *selection)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf8") as out:
             print(json.dumps(report, ensure_ascii=False, indent=2), file=out)

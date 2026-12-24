@@ -8,19 +8,29 @@ from time import perf_counter
 
 from ..benchmark import (MANIFESTS, MAX_NEW_TOKENS, MODEL, REVISION, SEED,
                          TRAIN_DATA_VERSION, check_study, training_tasks)
-from . import pool
+from . import paired, pool
 from ..dataset import digest
 from ..model import adapter_identity, load_inference
 from ..prompts import VERSION, prompt
 
 
-def paths(adapter=None, independent=False):
+def add_pool_args(parser):
+    """保留原有默认清单，两个独立版本互斥。"""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--independent", action="store_true", help="使用独立 500 题清单")
+    group.add_argument("--paired", action="store_true", help="使用退款配对 200 题清单")
+    parser.add_argument("--train-order", action="store_true", help="按独立池训练顺序取前 20 题")
+
+
+def paths(adapter=None, independent=False, use_pairs=False, train_order=False):
     """按适配器名区分同版训练集上的原始采样和报告。"""
     name = "base" if adapter is None else adapter.name
     if adapter is not None and name.lower() in ("", "base"):
         raise ValueError("适配器目录名不能与 Base 冲突")
-    version = pool.VERSION if independent else TRAIN_DATA_VERSION
+    version = paired.VERSION if use_pairs else pool.VERSION if independent else TRAIN_DATA_VERSION
     stem = f"{name}-preflight-{version}"
+    if train_order:
+        stem += "-train-order"
     return Path(f"artifacts/{stem}.jsonl"), Path(f"reports/{stem}.json")
 
 
@@ -30,10 +40,16 @@ PARAMS = dict(do_sample=True, num_return_sequences=K, temperature=0.8,
               max_new_tokens=MAX_NEW_TOKENS, top_p=1.0, top_k=0, repetition_penalty=1.0)
 
 
-def select_tasks(independent=False):
-    """固定种子无放回抽取 20 个模板族，各取一题，不根据模型结果选题。"""
+def select_tasks(independent=False, use_pairs=False, train_order=False):
+    """默认按族抽取，另可按独立池训练题序取样，不根据模型结果选题。"""
     families = defaultdict(list)
-    for task in (pool.load_pool() if independent else training_tasks(grpo=True)):
+    tasks = paired.load_pool() if use_pairs else pool.load_pool() if independent else training_tasks(grpo=True)
+    if train_order:
+        if not (independent or use_pairs):
+            raise ValueError("训练题序仅适用于独立题库")
+        Random(SEED).shuffle(tasks)
+        return tasks[:GROUPS]
+    for task in tasks:
         families[task["template"]].append(task)
     rng = Random(SEED)
     return [rng.choice(families[key]) for key in rng.sample(sorted(families), GROUPS)]
@@ -41,10 +57,10 @@ def select_tasks(independent=False):
 
 def metadata(task, group):
     """绑定训练清单、题号、提示与每组采样种子，供离线核验。"""
-    independent = task["id"].startswith("rl_")
+    source = paired if task.get("db_family") == "paired_refunds" else pool if task["id"].startswith("rl_") else None
     return dict(id=task["id"], template=task["template"], model=MODEL, revision=REVISION,
-                data_version=pool.VERSION if independent else TRAIN_DATA_VERSION,
-                manifest_hash=pool.HASH if independent else MANIFESTS["train"],
+                data_version=source.VERSION if source else TRAIN_DATA_VERSION,
+                manifest_hash=source.HASH if source else MANIFESTS["train"],
                 prompt_version=VERSION, prompt_hash=digest(prompt(task["question"])),
                 selection_seed=SEED, group_seed=SEED + group, sampling=PARAMS)
 
@@ -53,10 +69,10 @@ def main():
     """每题批量生成四条回答，按组保存原始文本、结束状态和耗时（毫秒）。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, help="LoRA 目录，默认使用 Base")
-    parser.add_argument("--independent", action="store_true", help="使用独立 500 题清单")
+    add_pool_args(parser)
     args = parser.parse_args()
     adapter = args.adapter
-    output, _ = paths(adapter, args.independent)
+    output, _ = paths(adapter, args.independent, args.paired, args.train_order)
     info = adapter_identity(adapter)
     import torch
     import yaml
@@ -68,7 +84,7 @@ def main():
         raise ValueError("采样预算与冻结配置不一致")
     if output.exists():
         raise FileExistsError(output)
-    tasks = select_tasks(args.independent)
+    tasks = select_tasks(args.independent, args.paired, args.train_order)
     tokenizer, model, environment, stop_ids = load_inference(adapter)
     with output.open("x", encoding="utf8") as out:
         for group, task in enumerate(tasks):

@@ -118,22 +118,24 @@ def generate():
                            gold_sql=sql, ordered=False, cents=cents, snapshots=snapshots)
 
 
-def validate(rows):
+def validate(rows, *, families=50, extra=()):
     """拒绝跨集合重复的题目、SQL 骨架、模板、种子及快照。"""
     other = [r for split in MANIFESTS for r in sql_tasks(split)]
-    if len(rows) != 500 or set(Counter(r["template"] for r in rows).values()) != {10}:
+    other.extend(extra)
+    size = families * 10
+    if len(rows) != size or set(Counter(r["template"] for r in rows).values()) != {10}:
         raise ValueError("题库规模异常")
     for key in ("id", "seed", "template", "question", "gold_sql"):
         values = {r[key] for r in rows}
-        if len(values) != (50 if key == "template" else 500) or values.intersection(r[key] for r in other):
+        if len(values) != (families if key == "template" else size) or values.intersection(r[key] for r in other):
             raise ValueError(f"清单重叠: {key}")
     def shape(r):
         return re.sub(r"'[^']*'|[0-9]+", "?", "".join(r["gold_sql"].lower().split()))
     shapes = {shape(r) for r in rows}
-    if len(shapes) != 50 or shapes.intersection(map(shape, other)):
+    if len(shapes) != families or shapes.intersection(map(shape, other)):
         raise ValueError("SQL 模板重叠")
     hashes = {s["data_hash"] for r in rows for s in r["snapshots"]}
-    if len(hashes) != 1000 or hashes.intersection(s["data_hash"] for r in other for s in r["snapshots"]):
+    if len(hashes) != size * 2 or hashes.intersection(s["data_hash"] for r in other for s in r["snapshots"]):
         raise ValueError("快照重复")
 
 

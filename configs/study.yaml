@@ -16,6 +16,8 @@ training:
   # splits.grpo_subset 仅保留 D3 旧预检口径。D4 两分支共用独立清单。
   grpo_manifest: data/manifests/grpo500-v1.jsonl
   grpo_samples: 500
+  paired_manifest: data/manifests/grpo-refund-v2.jsonl
+  paired_samples: 200
   candidates: 4
   temperature: 0.8
   target_updates: 20

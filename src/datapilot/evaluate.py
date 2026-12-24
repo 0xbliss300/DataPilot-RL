@@ -10,7 +10,7 @@ from contextlib import closing
 from tempfile import TemporaryDirectory
 from .benchmark import PREDICTIONS, REPORT, check_predictions, read, sql_tasks
 from .compare import compare
-from .dataset import COLUMNS, compare_spec, digest, populate, records
+from .dataset import COLUMNS, compare_spec, digest, paired_records, populate, records
 from .executor import Executor
 
 
@@ -35,7 +35,10 @@ def score(task, output):
         for snapshot in task["snapshots"]:
             name = snapshot["variant"]
             path = Path(folder) / f"{name}.db"
-            tables = records(task["split"], task["seed"], name)
+            if task.get("db_family") == "paired_refunds" and task["split"] == "train":
+                tables = paired_records(task["seed"], name)
+            else:
+                tables = records(task["split"], task["seed"], name)
             if digest(tables) != snapshot["data_hash"]:
                 raise ValueError("Snapshot drift")
             with closing(sqlite3.connect(path)) as db:
