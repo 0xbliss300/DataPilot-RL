@@ -1,15 +1,15 @@
 version: d2-v2
 train_version: d2-v2-train1200
 model: Qwen/Qwen2.5-Coder-1.5B-Instruct
-seeds: {data: 42, training: 42, random_probe: 42, bootstrap: 42}
+seeds: {data: 42, training: 42, bootstrap: 42}
 splits: {train: 1200, grpo_subset: 160, dev_sql: 100, dev_clarify: 10, test: 120, challenge: 200}
 metrics:
   C_minus_G: paired_first_attempt_all_snapshot_EX_on_test
-  I_minus_H: paired_final_all_snapshot_EX_on_test
-  challenge: separate_F_H_I_by_template
+  C_minus_B: paired_first_attempt_all_snapshot_EX_on_test
+  challenge: paired_first_attempt_all_snapshot_EX_on_challenge
   bootstrap: {unit: template_family, repetitions: 2000, confidence: 0.95}
 generation:
-  attempts: {A: 1, B: 1, C: 1, D: 3, E: 3, F: 3, G: 1, H: 3, I: 3}
+  attempts: {A: 1, B: 1, C: 1, G: 1}
   decoding: greedy
   max_new_tokens: 256
 training:
@@ -25,12 +25,4 @@ training:
   comparison: highest_common_scheduled_step_at_or_below_target
   incomplete: report_partial_if_below_target
   dev_best: secondary_only
-verification:
-  reuse_first: C
-  threshold: 0.5
-  cap: floor(0.30 * eligible)
-  H: uniform_without_replacement_matching_I_count
-  I: descending_risk_above_or_equal_threshold
-  zero_probes: no_selection_claim
-  probe_as_gold: false
 holdout: equal_payments_with_split_refunds_and_month_boundary

@@ -1,14 +1,20 @@
 """合成数据按用途登记。隐藏集留给独立评测，训练入口只接收奖励快照。"""
+from dataclasses import dataclass
 from enum import Enum
 
-from .probes import Fixture, PROBES
 from .sales import CASES, ORDERS
+
+
+@dataclass(frozen=True)
+class Fixture:
+    db_id: str
+    orders: tuple
+    refunds: tuple
 
 
 class Purpose(str, Enum):
     REWARD = "reward"
     AUDIT = "audit"
-    PROBE = "probe"
     HIDDEN = "hidden"
 
 
@@ -36,6 +42,5 @@ REGISTRY = register({
         Fixture("month_end", ((1, "2025-03-31", 600), (2, "2025-04-01", 700)), ()),
         Fixture("equal_paid", ((1, "2025-03-16", 900), (2, "2025-03-17", 900)), ()),
     ),
-    Purpose.PROBE: PROBES,
     Purpose.HIDDEN: (),  # D2 冻结题库时另行登记，禁止复用开发数据。
 })

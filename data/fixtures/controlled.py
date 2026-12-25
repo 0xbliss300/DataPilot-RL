@@ -1,4 +1,4 @@
-"""训练侧固定诊断，不进入冻结清单、在线探针或正式评测。金额单位为分。"""
+"""训练侧固定诊断，不进入冻结清单或正式评测。金额单位为分。"""
 from contextlib import closing
 import sqlite3
 

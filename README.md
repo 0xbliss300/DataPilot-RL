@@ -11,7 +11,7 @@ python -X utf8 -m datapilot.serve --port 8000
 
 服务仅监听 127.0.0.1，单进程串行推理。在另一终端执行 `Invoke-RestMethod http://127.0.0.1:8000/health` 检查加载状态。前台运行时按 Ctrl+C 释放显存。不要同时启动多个副本。
 
-GET /v1/models 返回 sft-v3-e2。POST /v1/chat/completions 接受 model、messages、temperature=0、stream=false 和 max_tokens（1 到 256），输入最多 2048 tokens。客户端提供提示，服务应用聊天模板。该端点只生成文本，业务库查询由 DataPilot-Agent 受限执行。独立的 /v1/sql/generate 契约保持原样。
+GET /v1/models 返回当前加载模型名（默认 `sft-v3-e2`）。POST /v1/chat/completions 接受 model、messages、temperature=0、stream=false 和 max_tokens（1 到 256），输入最多 2048 tokens。客户端提供提示，服务应用聊天模板并只返回生成文本，不直接执行业务库查询。
 
 <p align="center"><strong>面向电商分析的 Text-to-SQL 多快照评测与强化学习研究项目</strong></p>
 
@@ -263,9 +263,8 @@ DataPilot-RL/
 │   ├── grpo.yaml             # GRPO 采样、奖励与预算配置
 │   ├── eval.yaml             # eval-v1 正式测试集/挑战集评测清单
 │   └── study.yaml            # 实验分组、随机种子、生成预算与训练步数规则
-├── contracts/v1/             # SQL 生成接口的 JSON Schema 与请求、响应、错误样例
 ├── data/
-│   ├── fixtures/             # 退款案例、反例、探针与快照登记
+│   ├── fixtures/             # 退款案例、反例与快照登记
 │   └── manifests/            # 冻结的题目、模板、种子和结果摘要
 │       ├── train.jsonl       # 训练示范及 GRPO 采样标记
 │       ├── grpo500-v1.jsonl  # 独立 GRPO 训练题

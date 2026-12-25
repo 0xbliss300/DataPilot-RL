@@ -23,7 +23,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_data_separation(self):
         self.assertEqual(set(DATABASES), {"double", "single", "both"})
-        for role in (Purpose.PROBE, Purpose.AUDIT, Purpose.HIDDEN):
+        for role in (Purpose.AUDIT, Purpose.HIDDEN):
             self.assertTrue(DATABASES.keys().isdisjoint(REGISTRY[role]))
         item = REGISTRY[Purpose.REWARD]["double"]
         with self.assertRaises(ValueError):
